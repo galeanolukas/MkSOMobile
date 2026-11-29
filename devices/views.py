@@ -1,3 +1,4 @@
+import json
 import shutil
 import zipfile
 from pathlib import Path
@@ -147,6 +148,87 @@ def verify_adb(request, pk):
     return redirect('devices:detail', pk=pk)
 
 
+# Sondas adb para verificar la estructura del dispositivo (base para
+# portar un SO: particiones, fstab, display, input, almacenamiento...).
+ADB_PROBES = [
+    ('identidad', 'getprop ro.product.device; getprop ro.product.model; '
+                  'getprop ro.board.platform; getprop ro.hardware'),
+    ('kernel', 'uname -a; cat /proc/cmdline'),
+    ('particiones', 'cat /proc/partitions; '
+                    'ls /dev/block/by-name 2>/dev/null || '
+                    'ls /dev/block/bootdevice/by-name 2>/dev/null || true'),
+    ('montajes', 'cat /proc/mounts'),
+    ('cpu', 'grep -E "processor|model name|Features|Hardware|Revision" '
+            '/proc/cpuinfo | head -24'),
+    ('memoria', 'head -5 /proc/meminfo'),
+    ('display', 'ls /sys/class/graphics/ 2>/dev/null; '
+                'cat /sys/class/graphics/fb0/modes 2>/dev/null'),
+    ('input', 'cat /proc/bus/input/devices 2>/dev/null'),
+    ('almacenamiento', 'df 2>/dev/null | head -16'),
+    ('binarios', 'for b in sh busybox micropython adbd parted mkfs.ext4; do '
+                 'command -v $b; done'),
+]
+
+
+@require_POST
+def run_probes(request, pk):
+    """Ejecuta la batería de sondas por adb y guarda probes.json/probes.md
+    en el último paquete 'done' del dispositivo (o del mismo codename)."""
+    from .services.runner import run_command, command_exists
+
+    device = get_object_or_404(Device, pk=pk)
+    if device.state != 'adb':
+        messages.error(request, 'El dispositivo debe estar en modo adb')
+        return redirect('devices:detail', pk=pk)
+    adb_bin = settings.ADB_BIN
+    if not command_exists(adb_bin):
+        messages.error(request, 'adb no está instalado')
+        return redirect('devices:detail', pk=pk)
+
+    results = {}
+    ok_count = 0
+    for name, cmd in ADB_PROBES:
+        res = run_command([adb_bin, '-s', device.serial, 'shell', cmd],
+                          timeout=30)
+        results[name] = {
+            'cmd': cmd,
+            'rc': res.returncode,
+            'output': (res.stdout or '').strip(),
+            'error': (res.stderr or '').strip()[:500],
+        }
+        if res.ok:
+            ok_count += 1
+
+    pkg = device.packages.filter(status='done', path__gt='').first()
+    if not pkg and device.codename:
+        pkg = DevicePackage.objects.filter(
+            status='done', path__gt='',
+            device__codename=device.codename).exclude(
+                device=device).first()
+    if pkg:
+        workdir = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}'
+        (workdir / 'probes.json').write_text(json.dumps(
+            {'serial': device.serial, 'probes': results},
+            indent=2, ensure_ascii=False))
+        md = [f'# Sondas adb — {device.serial}', '']
+        for name, r in results.items():
+            md += [f'## {name}', '```', r['output'] or r['error'] or
+                   '(vacío)', '```', '']
+        (workdir / 'probes.md').write_text('\n'.join(md))
+        _rewrite_package_zip(pkg, workdir)
+        pkg.append_log(f'[ADB] Sondas ejecutadas: {ok_count}/'
+                       f'{len(ADB_PROBES)} ok -> probes.json/probes.md')
+
+    failed = [n for n, r in results.items() if not r['rc'] == 0]
+    if failed:
+        messages.warning(request, f'Sondas: {ok_count}/{len(ADB_PROBES)} ok; '
+                                  f'fallaron: {", ".join(failed)}')
+    else:
+        messages.success(request, f'{ok_count} sondas ejecutadas — '
+                                  'ver probes.md en el paquete')
+    return redirect('devices:detail', pk=pk)
+
+
 # Destinos de reinicio soportados por modo de conexión.
 _REBOOT_TARGETS = {
     'adb': {
@@ -226,9 +308,15 @@ def device_detail(request, pk):
     source_pkgs = {}
     for key, (fname, part) in FLASHABLE.items():
         pkg, _ = _artifact_source(device, fname)
-        if pkg:
-            flashable.append({'key': key, 'file': fname, 'partition': part})
-            source_pkgs[pkg.pk] = pkg
+        if not pkg:
+            continue
+        if key == 'recovery_adb' and device.extra.get('current_slot'):
+            continue  # A/B: no hay partición recovery dedicada
+        parts = _package_partitions(pkg)
+        if parts and part not in parts and key != 'boot_adb':
+            continue  # p.ej. 'recovery' no existe en dispositivos A/B
+        flashable.append({'key': key, 'file': fname, 'partition': part})
+        source_pkgs[pkg.pk] = pkg
     external = [p for p in source_pkgs.values() if p.device_id != device.pk]
     sibling = None
     if device.state != 'fastboot' and device.codename:
@@ -275,12 +363,16 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, flashable):
                      'btn-success')],
         },
         {
-            'title': 'Generar boot_adb.img',
-            'hint': 'Ramdisk parcheada: adbd con root y sin autenticación.',
+            'title': 'Generar imágenes custom',
+            'hint': 'boot_adb.img (sistema) y recovery_adb.img (entorno '
+                    'de pruebas): ramdisk parcheada con adbd root.',
             'done': has_adbimg,
-            'forms': [] if has_adbimg or not has_bootimg else [
-                form('devices:build_image', 'Generar boot_adb.img',
-                     'btn-warning')],
+            'forms': ([] if has_adbimg or not has_bootimg else [
+                form('devices:build_image', 'boot_adb.img', 'btn-warning'),
+            ]) + ([] if not has_bootimg else [
+                form('devices:build_recovery', 'recovery_adb.img',
+                     'btn-outline-warning'),
+            ]),
         },
         {
             'title': 'Reiniciar a fastboot y escanear',
@@ -327,13 +419,16 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, flashable):
             ] if fastboot and boot_adb else [],
         },
         {
-            'title': 'Verificar adb (resultado final)',
+            'title': 'Verificar adb y sondear (resultado final)',
             'hint': 'Tras flashear y reiniciar: `adb shell id` debe '
-                    'mostrar uid=0 (root).',
+                    'mostrar uid=0; las sondas extraen la estructura '
+                    'del dispositivo para el port del SO.',
             'done': False,
             'forms': [
                 form('devices:verify_adb', 'Comprobar root',
-                     'btn-success')
+                     'btn-success'),
+                form('devices:run_probes', 'Ejecutar sondas',
+                     'btn-outline-primary'),
             ] if device.state == 'adb' else [],
         },
     ]
@@ -455,14 +550,67 @@ def build_adb_image(request, pk):
     return redirect('devices:detail', pk=pk)
 
 
+@require_POST
+def build_recovery_image(request, pk):
+    """Genera recovery_adb.img: mismo boot repaquetado con adbd root +
+    busybox estático (si existe en workdir/tools/) para sondear el
+    dispositivo desde la app."""
+    from .services import image_builder
+
+    device = get_object_or_404(Device, pk=pk)
+    pkg, src = _artifact_source(device, 'boot.img')
+    if not pkg:
+        messages.warning(request, 'No hay boot.img para generar el recovery')
+        return redirect('devices:detail', pk=pk)
+    workdir = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}'
+
+    extra = {}
+    tools = Path(settings.WORK_DIR) / 'tools'
+    for name, dst in (('busybox', 'sbin/busybox'),
+                      ('micropython', 'sbin/micropython')):
+        path = tools / name
+        if path.exists():
+            extra[dst] = path.read_bytes()
+
+    try:
+        result = image_builder.build_adb_bootimg(
+            src, workdir / 'recovery_adb.img', extra_files=extra)
+        pkg.append_log(
+            f'[RECOVERY] recovery_adb.img generado: ramdisk '
+            f'{result.ramdisk_size_new}B ({result.ramdisk_format}), extras: '
+            f'{", ".join(result.extra_files) or "ninguno"}')
+        pkg.append_log(
+            '[RECOVERY] Arráncala con `fastboot boot recovery_adb.img` '
+            '(sin flashear) o flashea a la partición recovery')
+        _rewrite_package_zip(pkg, workdir)
+        messages.success(request, 'recovery_adb.img generado e incluido en '
+                                  'el paquete')
+    except Exception as exc:
+        messages.error(request, f'Error generando el recovery: {exc}')
+    return redirect('devices:detail', pk=pk)
+
+
 # Artefactos flasheables por fastboot: archivo -> partición destino.
 # Solo imágenes parcheadas/generadas; nunca las originales extraídas.
 FLASHABLE = {
     'boot_adb': ('boot_adb.img', 'boot'),
+    'recovery_adb': ('recovery_adb.img', 'recovery'),
     'vbmeta_disabled': ('vbmeta_disabled.img', 'vbmeta'),
     'vbmeta_system_disabled': ('vbmeta_system_disabled.img', 'vbmeta_system'),
     'vbmeta_vendor_disabled': ('vbmeta_vendor_disabled.img', 'vbmeta_vendor'),
 }
+
+
+def _package_partitions(pkg) -> set:
+    """Nombres de partición de la GPT del paquete (si hay partitions.json)."""
+    if not pkg:
+        return set()
+    path = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}' / 'partitions.json'
+    try:
+        data = json.loads(path.read_text())
+        return {p['name'] for p in data.get('partitions', [])}
+    except Exception:
+        return set()
 
 
 @require_POST
