@@ -99,18 +99,26 @@
   const logEl = document.getElementById('pkg-log');
   const statusEl = document.getElementById('pkg-status');
   const dlEl = document.getElementById('download-link');
+  let prevStatus = null;
   async function poll() {
     try {
       const r = await fetch(statusUrl);
       const data = await r.json();
+      const finished = data.status !== 'running' && data.status !== 'pending';
+      const transitioned = prevStatus !== null && prevStatus !== data.status;
+      prevStatus = data.status;
       logEl.textContent = data.log;
       logEl.scrollTop = logEl.scrollHeight;
       statusEl.textContent = data.status;
+      if (finished && transitioned) {
+        location.reload();
+        return;
+      }
       if (data.download_url && !dlEl.innerHTML) {
         dlEl.innerHTML = '<a class="btn btn-sm btn-primary" href="' +
           data.download_url + '">Descargar paquete</a>';
       }
-      if (data.status === 'running' || data.status === 'pending') {
+      if (!finished) {
         setTimeout(poll, 2000);
       }
     } catch (e) { setTimeout(poll, 4000); }
