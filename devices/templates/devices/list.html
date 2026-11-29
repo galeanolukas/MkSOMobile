@@ -16,33 +16,72 @@
   </div>
 </div>
 
+{% if connected_count %}
+<div class="alert alert-success py-2">
+  <strong>{{ connected_count }}</strong> dispositivo(s) conectado(s)
+  {% if offline_count %}y {{ offline_count }} offline{% endif %}
+  — listo(s) para recolectar.
+</div>
+{% elif devices %}
+<div class="alert alert-warning py-2">
+  Ningún dispositivo conectado ahora mismo. Conecta por USB y pulsa
+  <strong>Escanear</strong>:
+  <strong>BROM</strong> (MediaTek) = móvil apagado + Vol+/Vol- al enchufar;
+  <strong>Fastboot</strong> = Vol- + Power; <strong>ADB</strong> = Android
+  con depuración USB.
+</div>
+{% endif %}
+
 {% if devices %}
-<table class="table table-striped table-hover bg-white shadow-sm">
+<table class="table table-striped table-hover bg-white shadow-sm align-middle">
   <thead class="table-dark">
     <tr>
-      <th>Serial</th><th>Plataforma</th><th>Modelo</th>
-      <th>Estado</th><th>Última conexión</th><th></th>
+      <th>Conexión</th><th>Serial</th><th>Dispositivo</th>
+      <th>Plataforma</th><th>Qué puedes hacer</th><th>Última conexión</th><th></th>
     </tr>
   </thead>
   <tbody>
     {% for device in devices %}
-    <tr>
+    <tr{% if device.state == 'offline' %} class="text-muted"{% endif %}>
+      <td>
+        {% if device.state == 'offline' %}
+        <span class="badge bg-secondary">○ offline</span>
+        {% else %}
+        <span class="badge bg-success">● conectado</span>
+        {% endif %}
+      </td>
       <td><code>{{ device.serial }}</code></td>
+      <td>
+        {{ device.model|default:'—' }}
+        {% if device.codename %}<code class="text-muted small">({{ device.codename }})</code>{% endif %}
+      </td>
       <td>
         <span class="badge bg-{% if device.platform == 'mediatek' %}warning{% else %}info{% endif %}">
           {{ device.get_platform_display }}
         </span>
       </td>
-      <td>{{ device.model|default:'—' }}</td>
       <td>
-        {% if device.state == 'offline' %}
-        <span class="text-muted">{{ device.get_state_display }}</span>
+        {% if device.state == 'brom' %}
+        <span class="badge bg-dark">BROM/Preloader</span>
+        <div class="small text-muted">Recolecta boot.img, GPT y vbmeta (solo lectura)</div>
+        {% elif device.state == 'fastboot' %}
+        <span class="badge bg-primary">Fastboot</span>
+        <div class="small text-muted">getvar all · arranque live · flasheo</div>
+        {% elif device.state == 'adb' %}
+        <span class="badge bg-success">ADB</span>
+        <div class="small text-muted">props del sistema · extracción con root</div>
         {% else %}
-        {{ device.get_state_display }}
+        <span class="text-muted small">Desconectado — reconecta y escanea</span>
         {% endif %}
       </td>
       <td>{{ device.last_seen|date:'d/m/Y H:i:s' }}</td>
       <td class="d-flex gap-1">
+        {% if device.state != 'offline' %}
+        <form method="post" action="{% url 'devices:collect' device.pk %}">
+          {% csrf_token %}
+          <button class="btn btn-sm btn-success" type="submit">Recolectar</button>
+        </form>
+        {% endif %}
         <a class="btn btn-sm btn-outline-secondary"
            href="{% url 'devices:detail' device.pk %}">Detalle</a>
         <form method="post" action="{% url 'devices:delete' device.pk %}"
@@ -57,8 +96,15 @@
 </table>
 {% else %}
 <div class="alert alert-secondary">
-  No hay dispositivos registrados. Conecta uno por USB y pulsa
-  <strong>Escanear</strong> (ADB, Fastboot o BROM).
+  <p class="mb-2"><strong>No hay dispositivos registrados.</strong></p>
+  <p class="mb-1">Conecta un móvil por USB en uno de estos modos y pulsa
+  <strong>Escanear</strong>:</p>
+  <ul class="mb-0">
+    <li><strong>BROM</strong> (MediaTek): móvil <em>apagado</em> + mantén
+    Vol+ y Vol- al enchufar el USB</li>
+    <li><strong>Fastboot</strong>: apagado + Vol- y Power</li>
+    <li><strong>ADB</strong>: Android arrancado con depuración USB activada</li>
+  </ul>
 </div>
 {% endif %}
 {% endblock %}

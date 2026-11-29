@@ -32,7 +32,12 @@ def _sweep_stale_packages():
 
 def device_list(request):
     devices = Device.objects.prefetch_related('packages').all()
-    return render(request, 'devices/list.html', {'devices': devices})
+    connected = [d for d in devices if d.state != 'offline']
+    return render(request, 'devices/list.html', {
+        'devices': devices,
+        'connected_count': len(connected),
+        'offline_count': len(devices) - len(connected),
+    })
 
 
 @require_POST
