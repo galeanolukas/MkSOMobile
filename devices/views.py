@@ -68,19 +68,41 @@ def scan(request):
     return redirect('devices:list')
 
 
+def _artifact_source(device, filename):
+    """Devuelve (pkg, ruta) del artefacto.
+
+    Primero los paquetes 'done' del propio dispositivo; si no, los de
+    otros dispositivos con el MISMO codename — el mismo móvil aparece
+    con serial distinto en BROM y en fastboot, y los artefactos se
+    recolectan en BROM pero se usan en fastboot."""
+    candidates = list(device.packages.filter(status='done', path__gt=''))
+    if device.codename:
+        candidates += list(DevicePackage.objects.filter(
+            status='done', path__gt='',
+            device__codename=device.codename).exclude(device=device))
+    for pkg in candidates:
+        img = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}' / filename
+        if img.exists():
+            return pkg, img
+    return None, None
+
+
 def device_detail(request, pk):
     _sweep_stale_packages()
     device = get_object_or_404(Device, pk=pk)
     latest = device.packages.first()
-    workdir = (Path(settings.PACKAGES_DIR) / f'pkg_{latest.pk}') if latest \
-        else None
-    has_bootimg = bool(workdir and (workdir / 'boot.img').exists())
-    has_adbimg = bool(workdir and (workdir / 'boot_adb.img').exists())
-    flashable = [
-        {'key': key, 'file': fname, 'partition': part}
-        for key, (fname, part) in FLASHABLE.items()
-        if workdir and (workdir / fname).exists()
-    ]
+    boot_pkg, _ = _artifact_source(device, 'boot.img')
+    adb_pkg, _ = _artifact_source(device, 'boot_adb.img')
+    has_bootimg = boot_pkg is not None
+    has_adbimg = adb_pkg is not None
+    flashable = []
+    source_pkgs = {}
+    for key, (fname, part) in FLASHABLE.items():
+        pkg, _ = _artifact_source(device, fname)
+        if pkg:
+            flashable.append({'key': key, 'file': fname, 'partition': part})
+            source_pkgs[pkg.pk] = pkg
+    external = [p for p in source_pkgs.values() if p.device_id != device.pk]
     return render(request, 'devices/detail.html', {
         'device': device,
         'latest_package': latest,
@@ -88,6 +110,7 @@ def device_detail(request, pk):
         'has_bootimg': has_bootimg,
         'has_adbimg': has_adbimg,
         'flashable': flashable,
+        'artifact_source': external[0] if external else None,
         'steps': _build_steps(device, latest, has_bootimg, has_adbimg,
                               flashable),
     })
@@ -261,17 +284,13 @@ def build_adb_image(request, pk):
     from .services import image_builder
 
     device = get_object_or_404(Device, pk=pk)
-    pkg = device.packages.filter(status='done', path__gt='').first()
+    pkg, src = _artifact_source(device, 'boot.img')
     if not pkg:
         messages.warning(request, 'No hay ningún paquete completado con '
-                                  'boot.img para este dispositivo')
+                                  'boot.img para este dispositivo ni para '
+                                  'su codename')
         return redirect('devices:detail', pk=pk)
     workdir = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}'
-    src = workdir / 'boot.img'
-    if not src.exists():
-        messages.warning(request, f'El paquete #{pkg.pk} no contiene boot.img '
-                                  '(la extracción falló en su momento)')
-        return redirect('devices:detail', pk=pk)
 
     extra = {}
     mp_path = Path(settings.WORK_DIR) / 'tools' / 'micropython'
@@ -321,11 +340,10 @@ def flash_fastboot(request, pk, artifact):
     if device.state != 'fastboot':
         messages.error(request, 'El dispositivo debe estar en modo fastboot')
         return redirect('devices:detail', pk=pk)
-    pkg = device.packages.filter(status='done', path__gt='').first()
-    img = (Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}' / filename) \
-        if pkg else None
-    if not img or not img.exists():
-        messages.warning(request, f'No existe {filename} en el último paquete')
+    pkg, img = _artifact_source(device, filename)
+    if not img:
+        messages.warning(request, f'No existe {filename} en ningún paquete '
+                                  'de este dispositivo ni de su codename')
         return redirect('devices:detail', pk=pk)
     if not command_exists(settings.FASTBOOT_BIN):
         messages.error(request, 'fastboot no está instalado')
@@ -337,9 +355,8 @@ def flash_fastboot(request, pk, artifact):
     if res.ok:
         messages.success(request,
                          f'{filename} flasheado en {partition} correctamente')
-        if pkg:
-            pkg.append_log(f'[FLASH] fastboot flash {partition} {filename} '
-                           f'-> OK')
+        pkg.append_log(f'[FLASH] fastboot flash {partition} {filename} '
+                       f'-> OK')
     else:
         tail = (res.stderr or res.stdout or '')[-300:]
         messages.error(request, f'fastboot flash {partition} falló '
@@ -357,10 +374,8 @@ def boot_live(request, pk):
         messages.error(request, 'El dispositivo debe estar en modo fastboot '
                                 'para arranque live')
         return redirect('devices:detail', pk=pk)
-    pkg = device.packages.filter(status='done', path__gt='').first()
-    img = (Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}' / 'boot_adb.img') \
-        if pkg else None
-    if not img or not img.exists():
+    pkg, img = _artifact_source(device, 'boot_adb.img')
+    if not img:
         messages.warning(request, 'No hay boot_adb.img: genera primero la '
                                   'imagen ADB desde un paquete con boot.img')
         return redirect('devices:detail', pk=pk)
