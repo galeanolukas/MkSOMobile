@@ -92,6 +92,36 @@ def scan_status(request):
 
 
 @require_POST
+def verify_adb(request, pk):
+    """Ejecuta `adb shell id` para confirmar que adbd corre con root."""
+    from .services.runner import run_command, command_exists
+
+    device = get_object_or_404(Device, pk=pk)
+    if device.state != 'adb':
+        messages.error(request, 'El dispositivo debe estar en modo adb')
+        return redirect('devices:detail', pk=pk)
+    adb_bin = getattr(settings, 'ADB_BIN', 'adb')
+    if not command_exists(adb_bin):
+        messages.error(request, 'adb no está instalado')
+        return redirect('devices:detail', pk=pk)
+    res = run_command([adb_bin, '-s', device.serial, 'shell', 'id'],
+                      timeout=30)
+    out = (res.stdout or res.stderr or '').strip()
+    if res.ok and 'uid=0' in out:
+        messages.success(request, f'adbd con ROOT confirmado: {out}')
+    elif res.ok:
+        messages.warning(request, f'adb responde pero SIN root: {out} — '
+                                  '¿arrancó boot_adb.img?')
+    else:
+        messages.error(request, f'adb shell id falló '
+                                f'(rc={res.returncode}): {out[-300:]}')
+    pkg = device.packages.first()
+    if pkg:
+        pkg.append_log(f'[ADB] shell id -> {out or f"rc={res.returncode}"}')
+    return redirect('devices:detail', pk=pk)
+
+
+@require_POST
 def reboot_fastboot(request, pk):
     """Reinicia el dispositivo desde fastboot (`fastboot reboot`)."""
     from .services.runner import run_command, command_exists
@@ -246,10 +276,14 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, flashable):
             ] if fastboot and boot_adb else [],
         },
         {
-            'title': 'Verificar adb',
-            'hint': '`adb devices` → `adb shell id` debe mostrar uid=0.',
-            'done': device.state == 'adb',
-            'forms': [],
+            'title': 'Verificar adb (resultado final)',
+            'hint': 'Tras flashear y reiniciar: `adb shell id` debe '
+                    'mostrar uid=0 (root).',
+            'done': False,
+            'forms': [
+                form('devices:verify_adb', 'Comprobar root',
+                     'btn-success')
+            ] if device.state == 'adb' else [],
         },
     ]
     for step in steps:

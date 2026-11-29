@@ -11,6 +11,8 @@ urlpatterns = [
     path('api/devices/scan-status/', views.scan_status, name='scan_status'),
     path('api/devices/<int:pk>/reboot/', views.reboot_fastboot,
          name='reboot'),
+    path('api/devices/<int:pk>/verify-adb/', views.verify_adb,
+         name='verify_adb'),
     path('api/devices/<int:pk>/collect/', views.collect, name='collect'),
     path('api/devices/<int:pk>/delete/', views.device_delete, name='delete'),
     path('api/devices/<int:pk>/build-image/', views.build_adb_image,
