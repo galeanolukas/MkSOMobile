@@ -49,6 +49,20 @@
         </li>
         {% endfor %}
       </ol>
+      {% if not has_bootimg %}
+      <div class="card-footer">
+        <form method="post" action="{% url 'devices:import_image' device.pk %}"
+              enctype="multipart/form-data" class="d-flex gap-2 align-items-center">
+          {% csrf_token %}
+          <input type="file" name="image" accept=".img" required
+                 class="form-control form-control-sm">
+          <button class="btn btn-sm btn-outline-primary flex-shrink-0"
+                  type="submit">Importar boot.img</button>
+        </form>
+        <div class="small text-muted mt-1">¿Sin acceso al boot.img?
+        Súbelo desde la imagen de fábrica/OTA del dispositivo.</div>
+      </div>
+      {% endif %}
     </div>
 
     <div class="card shadow-sm mb-3">

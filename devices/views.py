@@ -92,6 +92,32 @@ def scan_status(request):
 
 
 @require_POST
+def import_image(request, pk):
+    """Importa un boot.img subido por el usuario (p. ej. de la imagen de
+    fábrica) y lo analiza como si se hubiera extraído del dispositivo."""
+    device = get_object_or_404(Device, pk=pk)
+    running = device.packages.filter(status__in=('pending', 'running')).first()
+    if running:
+        messages.warning(request, f'Ya hay un proceso en curso (#{running.pk})')
+        return redirect('devices:detail', pk=pk)
+
+    upload = request.FILES.get('image')
+    if not upload:
+        messages.error(request, 'No se recibió ningún archivo')
+        return redirect('devices:detail', pk=pk)
+    data = upload.read()
+    if len(data) < 2048 or data[:8] != b'ANDROID!':
+        messages.error(request, 'El archivo no parece un boot.img válido '
+                                '(falta el magic ANDROID!)')
+        return redirect('devices:detail', pk=pk)
+
+    pkg = DevicePackage.objects.create(device=device)
+    collector.start_boot_import(pkg.pk, data)
+    messages.info(request, f'Analizando {upload.name} (paquete #{pkg.pk})')
+    return redirect('devices:detail', pk=pk)
+
+
+@require_POST
 def verify_adb(request, pk):
     """Ejecuta `adb shell id` para confirmar que adbd corre con root."""
     from .services.runner import run_command, command_exists

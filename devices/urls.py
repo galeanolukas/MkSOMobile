@@ -13,6 +13,8 @@ urlpatterns = [
          name='reboot'),
     path('api/devices/<int:pk>/verify-adb/', views.verify_adb,
          name='verify_adb'),
+    path('api/devices/<int:pk>/import/', views.import_image,
+         name='import_image'),
     path('api/devices/<int:pk>/collect/', views.collect, name='collect'),
     path('api/devices/<int:pk>/delete/', views.device_delete, name='delete'),
     path('api/devices/<int:pk>/build-image/', views.build_adb_image,

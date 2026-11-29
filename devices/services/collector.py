@@ -46,6 +46,67 @@ def _collect_safe(package_id: int):
             ACTIVE_JOBS.pop(package_id, None)
 
 
+def start_boot_import(package_id: int, data: bytes) -> threading.Thread:
+    """Analiza un boot.img subido por el usuario como si se hubiera
+    extraído del dispositivo (offsets, device tree, props)."""
+    thread = threading.Thread(
+        target=_import_safe, args=(package_id, data), daemon=True,
+        name=f'import-pkg-{package_id}',
+    )
+    with _ACTIVE_LOCK:
+        ACTIVE_JOBS[package_id] = thread
+    thread.start()
+    return thread
+
+
+def _import_safe(package_id: int, data: bytes):
+    try:
+        _import_boot(package_id, data)
+    finally:
+        with _ACTIVE_LOCK:
+            ACTIVE_JOBS.pop(package_id, None)
+
+
+def _import_boot(package_id: int, data: bytes):
+    from packages.models import DevicePackage
+
+    pkg = DevicePackage.objects.select_related('device').get(pk=package_id)
+    device = pkg.device
+    _set_status(pkg, DevicePackage.Status.RUNNING)
+
+    workdir = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}'
+    workdir.mkdir(parents=True, exist_ok=True)
+    _log(pkg, f'Directorio de trabajo: {workdir}')
+    _log(pkg, '[IMPORT] boot.img recibido por subida '
+              f'({len(data)} bytes); analizando...')
+
+    boot = workdir / 'boot.img'
+    boot.write_bytes(data)
+
+    ctx = {
+        'pkg': pkg,
+        'device': device,
+        'workdir': workdir,
+        'device_info': {'source': 'boot.img importado por el usuario'},
+        'partitions': [],
+        'boot_image': boot,
+        'offsets': None,
+        'warnings': [],
+        'steps': [{'step': 'import boot.img', 'ok': True}],
+    }
+    try:
+        _analyze_boot(ctx)
+        _finish(ctx)
+    except Exception as exc:
+        _log(pkg, f'ERROR inesperado: {exc}')
+        ctx['warnings'].append(str(exc))
+        _set_status(pkg, DevicePackage.Status.ERROR)
+        try:
+            _finish(ctx)
+        except Exception:
+            pass
+
+
 def _log(pkg, line: str):
     stamp = datetime.now(timezone.utc).strftime('%H:%M:%S')
     pkg.append_log(f'[{stamp}] {line}')
