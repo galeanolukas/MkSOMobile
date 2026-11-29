@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Wrapper para mtkclient: el script 'mtk' instalado por pip apunta a
+# 'mtkclient.mtk:main', que no existe en algunas versiones (2.1.x).
+# Este wrapper llama directamente a mtk.py del repo clonado en ./mtkclient
+# usando preferentemente el python del .venv del proyecto (donde se instala
+# mtkclient), con fallback a $PYTHON y python3 del sistema.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(dirname "$SCRIPT_DIR")"
+MTK_PY="$REPO_ROOT/mtkclient/mtk.py"
+
+if [ ! -f "$MTK_PY" ]; then
+    echo "mtkclient no encontrado en $REPO_ROOT/mtkclient (ver README)" >&2
+    exit 127
+fi
+
+if [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+    PY="$REPO_ROOT/.venv/bin/python"
+else
+    PY="${PYTHON:-python3}"
+fi
+
+exec "$PY" "$MTK_PY" "$@"

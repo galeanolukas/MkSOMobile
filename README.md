@@ -58,13 +58,36 @@ indicada por `MTKCLIENT_DIR`) y ejecuta las migraciones sobre SQLite.
    report.md         resumen legible
    ```
 
-## Flujo por plataforma
+## Flujo por modo de conexión
 
-- **MediaTek**: `mtk identify` → `mtk printgpt` → `mtk r boot boot.img`
-  (+ `vendor_boot` si existe en la GPT) → twrpdtgen → análisis de offsets.
-- **Qualcomm**: `fastboot getvar all` → intento `fastboot fetch boot` →
-  intento `adb pull` (solo si hay root) → twrpdtgen/offsets si se obtuvo
-  boot.img; si no, el paquete se genera igualmente con un aviso.
+El flujo se elige por el **modo** en que está el dispositivo, no por la
+plataforma (un MediaTek en fastboot sigue el flujo fastboot):
+
+- **Fastboot** (MTK y Qualcomm): `fastboot getvar all` →
+  `getvar partition-size:<part>` para particiones comunes → intento
+  `fastboot fetch boot` → twrpdtgen/offsets si se obtuvo boot.img.
+  Si el bootloader no soporta `fetch` (lo habitual en Xiaomi), el paquete
+  se genera igualmente con un aviso.
+- **ADB** (Android arrancado): `getprop` de las propiedades clave →
+  si hay root, lista `/dev/block/*/by-name` y extrae `boot`/`vendor_boot`
+  por `adb pull` → twrpdtgen/offsets.
+- **BROM/Preloader** (solo MediaTek): `mtk identify` → `mtk printgpt` →
+  `mtk r boot boot.img` (+ `vendor_boot` si existe) → twrpdtgen → offsets.
+
+### Cómo entrar en BROM (MediaTek, p.ej. Redmi Note 9 / merlin)
+
+1. Instala mtkclient: `git clone https://github.com/bkerler/mtkclient.git`
+   y `pip install -e mtkclient` dentro del venv (o `MTKCLIENT_DIR=./mtkclient ./setup.sh`).
+2. Apaga el móvil completamente.
+3. Mantén **Vol+** (en algunos Vol- o ambos) y conecta el USB al PC.
+4. `mtk identify` debería detectarlo en unos segundos. Si no:
+   - comprueba permisos USB (reglas udev o ejecuta con sudo),
+   - algunos kernels/blob DKMS pueden interferir (qcserial/cdc-acm).
+5. El proyecto usa `tools/mtk` como wrapper (ver siguiente nota).
+
+> Nota: el script `mtk` que instala pip puede estar roto en mtkclient 2.1.x
+> (apunta a `mtkclient.mtk:main`, que no existe). El proyecto llama a
+> `tools/mtk`, que ejecuta `mtkclient/mtk.py` con el python del `.venv`.
 
 ## API
 
@@ -82,6 +105,7 @@ indicada por `MTKCLIENT_DIR`) y ejecuta las migraciones sobre SQLite.
   (SQLite por defecto; preparado para PostgreSQL)
 - `MTKDK_WORK_DIR` — dónde se guardan artefactos y ZIPs (def. `./workdir`)
 - `ADB_BIN`, `FASTBOOT_BIN`, `MTK_BIN`, `TWRPDTGEN_BIN`, `UNPACK_BOOTIMG_BIN`
+  (`MTK_BIN` apunta por defecto a `./tools/mtk`)
 
 ## Pruebas
 

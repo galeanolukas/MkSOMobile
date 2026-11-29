@@ -141,7 +141,7 @@ PACKAGES_DIR = WORK_DIR / 'packages'
 # Binarios externos (se pueden sobreescribir con variables de entorno).
 ADB_BIN = os.environ.get('ADB_BIN', 'adb')
 FASTBOOT_BIN = os.environ.get('FASTBOOT_BIN', 'fastboot')
-MTK_BIN = os.environ.get('MTK_BIN', 'mtk')
+MTK_BIN = os.environ.get('MTK_BIN', str(BASE_DIR / 'tools' / 'mtk'))
 TWRPDTGEN_BIN = os.environ.get('TWRPDTGEN_BIN', 'twrpdtgen')
 UNPACK_BOOTIMG_BIN = os.environ.get('UNPACK_BOOTIMG_BIN', 'unpack_bootimg')
 

@@ -78,11 +78,20 @@ def _collect(package_id: int):
         'steps': [],
     }
 
+    # El flujo se elige por MODO de conexión, no por plataforma:
+    # un MediaTek en fastboot usa el flujo fastboot igual que un Qualcomm.
     try:
-        if device.platform == 'mediatek' or device.state == 'brom':
-            _collect_mediatek(ctx)
+        if device.state == 'brom':
+            _collect_brom(ctx)
+        elif device.state == 'fastboot':
+            _collect_fastboot(ctx)
+        elif device.state == 'adb':
+            _collect_adb(ctx)
         else:
-            _collect_qualcomm(ctx)
+            raise RuntimeError(
+                f"Estado '{device.state}' no soportado: conecta el dispositivo "
+                "en fastboot, adb o BROM y vuelve a escanear."
+            )
         _finish(ctx)
     except Exception as exc:  # no dejar el paquete colgado en running
         _log(pkg, f'ERROR inesperado: {exc}')
@@ -94,9 +103,9 @@ def _collect(package_id: int):
             pass
 
 
-# ---------------------------------------------------------------- MediaTek
+# ------------------------------------------------------------- BROM (MTK)
 
-def _collect_mediatek(ctx):
+def _collect_brom(ctx):
     pkg, device, workdir = ctx['pkg'], ctx['device'], ctx['workdir']
     mtk = settings.MTK_BIN
 
@@ -145,57 +154,196 @@ def _collect_mediatek(ctx):
     _analyze_boot(ctx)
 
 
-# ---------------------------------------------------------------- Qualcomm
+# ----------------------------------------------------- Fastboot (MTK y QC)
 
-def _collect_qualcomm(ctx):
+def _collect_fastboot(ctx):
     pkg, device, workdir = ctx['pkg'], ctx['device'], ctx['workdir']
     serial = device.serial
 
     if not command_exists(settings.FASTBOOT_BIN):
         raise RuntimeError('fastboot no está instalado (apt install android-tools-fastboot)')
 
-    _log(pkg, '[QC] Comprobando fastboot devices...')
+    _log(pkg, '[FB] Comprobando fastboot devices...')
     res = run_command([settings.FASTBOOT_BIN, 'devices'],
                       timeout=settings.CMD_TIMEOUT_SHORT)
     if serial not in res.stdout:
-        _log(pkg, f'[QC] {serial} no aparece en fastboot devices; '
-                  'se intentará vía ADB si está disponible')
+        raise RuntimeError(
+            f'{serial} no aparece en fastboot devices '
+            '(¿se desconectó o reinició?)')
 
-    _log(pkg, '[QC] fastboot getvar all...')
+    _log(pkg, '[FB] fastboot getvar all...')
     res = run_command(
         [settings.FASTBOOT_BIN, '-s', serial, 'getvar', 'all'],
         timeout=settings.CMD_TIMEOUT_SHORT,
     )
-    getvars = {}
-    for line in res.output.splitlines():
-        if ':' in line:
-            key, _, value = line.partition(':')
-            key = key.strip().replace('(bootloader) ', '')
-            getvars[key] = value.strip()
+    getvars = _parse_getvars(res.output)
     ctx['device_info']['getvar_all'] = getvars
     ctx['device_info']['getvar_raw'] = res.output[-8000:]
     ctx['steps'].append({'step': 'fastboot getvar all', 'ok': bool(getvars)})
     _log(pkg, f'getvar: {len(getvars)} variables')
 
-    boot = _try_extract_boot_qualcomm(ctx)
+    # Enriquecer la ficha del dispositivo con lo que diga el bootloader.
+    if getvars.get('product') and not device.model:
+        device.model = getvars['product']
+        device.codename = getvars['product']
+    if device.platform == 'unknown':
+        from .detection import guess_platform
+        device.platform = guess_platform(
+            getvars.get('platform', ''), getvars.get('product', ''))
+    device.extra.update({'getvar_summary': {
+        k: getvars.get(k) for k in
+        ('product', 'unlocked', 'current-slot', 'is-userspace',
+         'secure', 'version-android')
+        if k in getvars
+    }})
+    device.save()
+
+    # Algunos fastboot exponen tamaños de partición por getvar.
+    for part in ('boot', 'vendor_boot', 'init_boot', 'recovery', 'dtbo'):
+        res = run_command(
+            [settings.FASTBOOT_BIN, '-s', serial, 'getvar',
+             f'partition-size:{part}'], timeout=settings.CMD_TIMEOUT_SHORT)
+        m = _parse_getvars(res.output, prefix=f'partition-size:{part}')
+        if m:
+            ctx['partitions'].append({
+                'name': part, 'start': None,
+                'size': int(m[f'partition-size:{part}'], 16)
+                if str(m[f'partition-size:{part}']).startswith('0x')
+                else int(m[f'partition-size:{part}']),
+                'end': None, 'source': 'getvar',
+            })
+
+    boot = _try_extract_boot_fastboot(ctx)
     ctx['boot_image'] = boot
     if boot:
         _analyze_boot(ctx)
     else:
         ctx['warnings'].append(
-            'boot.img no disponible en Qualcomm: sin root (adb) y '
-            'fastboot fetch no soportado/falló'
+            'boot.img no disponible en modo fastboot: '
+            'fastboot fetch no soportado por este bootloader. '
+            'Alternativas: arrancar Android y usar adb con root, '
+            'o en MediaTek entrar en BROM con mtkclient.'
         )
-        _log(pkg, '[QC] boot.img no disponible; el paquete se genera sin device tree')
+        _log(pkg, '[FB] boot.img no disponible; el paquete se genera sin device tree')
 
 
-def _try_extract_boot_qualcomm(ctx):
+def _parse_getvars(text: str, prefix: str = '') -> dict:
+    getvars = {}
+    for line in (text or '').splitlines():
+        if ':' not in line:
+            continue
+        key, _, value = line.partition(':')
+        key = key.strip().replace('(bootloader) ', '')
+        if prefix and key != prefix:
+            continue
+        getvars[key] = value.strip()
+    return getvars
+
+
+# ------------------------------------------------------------ ADB (ambos)
+
+def _collect_adb(ctx):
+    pkg, device, workdir = ctx['pkg'], ctx['device'], ctx['workdir']
+    serial = device.serial
+
+    if not command_exists(settings.ADB_BIN):
+        raise RuntimeError('adb no está instalado (apt install android-tools-adb)')
+
+    _log(pkg, '[ADB] Recopilando propiedades del sistema...')
+    props = {}
+    for prop in ('ro.product.model', 'ro.product.device', 'ro.product.brand',
+                 'ro.board.platform', 'ro.hardware', 'ro.build.fingerprint',
+                 'ro.build.version.release', 'ro.build.version.sdk',
+                 'ro.build.product', 'ro.boot.bootloader',
+                 'ro.boot.vbmeta.device_state', 'ro.secure', 'ro.debuggable'):
+        res = run_command([settings.ADB_BIN, '-s', serial, 'shell',
+                           'getprop', prop], timeout=settings.CMD_TIMEOUT_SHORT)
+        if res.ok and res.stdout.strip():
+            props[prop] = res.stdout.strip()
+    ctx['device_info']['getprop'] = props
+    ctx['steps'].append({'step': 'adb getprop', 'ok': bool(props)})
+    _log(pkg, f'getprop: {len(props)} propiedades')
+
+    root = run_command([settings.ADB_BIN, '-s', serial, 'shell', 'id'],
+                       timeout=settings.CMD_TIMEOUT_SHORT)
+    has_root = root.ok and 'uid=0' in root.stdout
+    ctx['device_info']['adb_root'] = has_root
+    _log(pkg, f'[ADB] root: {"sí" if has_root else "no"}')
+
+    if has_root:
+        # Lista de particiones por nombre (la tabla real vive en /dev/block/by-name)
+        res = run_command(
+            [settings.ADB_BIN, '-s', serial, 'shell',
+             'ls -l /dev/block/bootdevice/by-name /dev/block/by-name '
+             '2>/dev/null'], timeout=settings.CMD_TIMEOUT_SHORT)
+        if res.ok:
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if '->' in parts:
+                    idx = parts.index('->')
+                    if idx > 0:
+                        ctx['partitions'].append({
+                            'name': parts[idx - 1], 'start': None,
+                            'size': None, 'end': None,
+                            'source': 'by-name', 'target': parts[idx + 1]
+                            if len(parts) > idx + 1 else '',
+                        })
+
+        boot = _adb_pull_partition(ctx, 'boot')
+        ctx['boot_image'] = boot
+        if boot:
+            vb = _adb_pull_partition(ctx, 'vendor_boot')
+            if vb:
+                _log(pkg, '[ADB] vendor_boot.img extraído')
+            _analyze_boot(ctx)
+        else:
+            ctx['warnings'].append(
+                'No se localizó la partición boot vía adb pese a tener root')
+            _log(pkg, '[ADB] boot.img no encontrado en rutas by-name')
+    else:
+        ctx['warnings'].append(
+            'adb sin root: solo se recopilan getprop. Para boot.img se '
+            'necesita root, fastboot fetch o BROM (MediaTek).')
+        _log(pkg, '[ADB] Sin root; el paquete se genera solo con getprop')
+
+
+def _adb_pull_partition(ctx, name: str):
+    pkg, device, workdir = ctx['pkg'], ctx['device'], ctx['workdir']
+    serial = device.serial
+    out = workdir / f'{name}.img'
+    tmp = f'/data/local/tmp/_mtkdk_{name}.img'
+    candidates = [f'/dev/block/bootdevice/by-name/{name}',
+                  f'/dev/block/by-name/{name}']
+    # Rutas by-name ya resueltas en la lista de particiones
+    for p in ctx['partitions']:
+        if p.get('name') == name and p.get('target'):
+            candidates.insert(0, p['target'])
+    for path in candidates:
+        res = run_command([settings.ADB_BIN, '-s', serial, 'shell',
+                           f'cat {path} > {tmp}'],
+                          timeout=settings.CMD_TIMEOUT_LONG)
+        if not res.ok:
+            continue
+        res = run_command([settings.ADB_BIN, '-s', serial, 'pull', tmp,
+                           str(out)], timeout=settings.CMD_TIMEOUT_LONG)
+        run_command([settings.ADB_BIN, '-s', serial, 'shell', f'rm -f {tmp}'],
+                    timeout=settings.CMD_TIMEOUT_SHORT)
+        if res.ok and out.exists() and out.stat().st_size > 0:
+            ctx['steps'].append({'step': f'adb pull {name}', 'ok': True})
+            _log(pkg, f'{name}.img extraído desde {path}')
+            return out
+        out.unlink(missing_ok=True)
+    ctx['steps'].append({'step': f'adb pull {name}', 'ok': False})
+    return None
+
+
+def _try_extract_boot_fastboot(ctx):
     pkg, device, workdir = ctx['pkg'], ctx['device'], ctx['workdir']
     serial = device.serial
     out = workdir / 'boot.img'
 
-    # 1) fastboot fetch (solo algunos bootloaders lo soportan)
-    _log(pkg, '[QC] Intentando fastboot fetch boot...')
+    # fastboot fetch: solo lo soportan algunos bootloaders (es lectura).
+    _log(pkg, '[FB] Intentando fastboot fetch boot...')
     res = run_command(
         [settings.FASTBOOT_BIN, '-s', serial, 'fetch', 'boot', str(out)],
         timeout=settings.CMD_TIMEOUT_LONG,
@@ -206,36 +354,6 @@ def _try_extract_boot_qualcomm(ctx):
         return out
     ctx['steps'].append({'step': 'fastboot fetch boot', 'ok': False})
     out.unlink(missing_ok=True)
-
-    # 2) adb con root
-    if command_exists(settings.ADB_BIN):
-        root = run_command([settings.ADB_BIN, '-s', serial, 'shell', 'id'],
-                           timeout=settings.CMD_TIMEOUT_SHORT)
-        if root.ok and 'uid=0' in root.stdout:
-            for path in ('/dev/block/bootdevice/by-name/boot',
-                         '/dev/block/by-name/boot',
-                         '/dev/block/platform/*/by-name/boot'):
-                tmp = '/data/local/tmp/_mksomobile_boot.img'
-                res = run_command(
-                    [settings.ADB_BIN, '-s', serial, 'shell',
-                     f'cat {path} > {tmp}'], timeout=settings.CMD_TIMEOUT_LONG,
-                )
-                if not res.ok:
-                    continue
-                res = run_command(
-                    [settings.ADB_BIN, '-s', serial, 'pull', tmp, str(out)],
-                    timeout=settings.CMD_TIMEOUT_LONG,
-                )
-                run_command([settings.ADB_BIN, '-s', serial, 'shell',
-                             f'rm -f {tmp}'], timeout=settings.CMD_TIMEOUT_SHORT)
-                if res.ok and out.exists() and out.stat().st_size > 0:
-                    ctx['steps'].append({'step': 'adb pull boot', 'ok': True})
-                    _log(pkg, f'boot.img extraído vía adb desde {path}')
-                    return out
-                out.unlink(missing_ok=True)
-        else:
-            _log(pkg, '[QC] adb sin root; no se puede leer /dev/block')
-
     return None
 
 
@@ -335,7 +453,8 @@ def _render_report(ctx, info) -> str:
         for p in ctx['partitions']:
             lines.append(f"| {p['name']} | {p['start']} | {p['size']} | {p['end']} |")
     else:
-        lines.append('_Sin tabla de particiones (Qualcomm o fallo de lectura)._')
+        lines.append('_Sin tabla de particiones disponible en este modo '
+                     '(solo BROM/mtkclient la expone completa)._')
     lines += ['', '## Offsets de flasheo', '']
     if ctx['offsets'] and ctx['offsets'].get('deviceinfo'):
         lines += ['```']
