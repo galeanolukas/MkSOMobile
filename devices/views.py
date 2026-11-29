@@ -316,7 +316,8 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, flashable):
         },
         {
             'title': 'Flashear boot_adb.img',
-            'hint': 'Instalación permanente. Tras esto el móvil arranca '
+            'hint': 'Instalación permanente (en A/B apunta al slot '
+                    'activo: boot_a/boot_b). Tras esto el móvil arranca '
                     'siempre con adb root.',
             'done': False,
             'forms': [
@@ -485,6 +486,17 @@ def flash_fastboot(request, pk, artifact):
     if not command_exists(settings.FASTBOOT_BIN):
         messages.error(request, 'fastboot no está instalado')
         return redirect('devices:detail', pk=pk)
+
+    # En dispositivos A/B el boot va al slot activo (boot_a/boot_b).
+    if partition == 'boot':
+        slot_res = run_command(
+            [settings.FASTBOOT_BIN, '-s', device.serial, 'getvar',
+             'current-slot'], timeout=20)
+        out = (slot_res.stdout or '') + (slot_res.stderr or '')
+        import re
+        m = re.search(r'current-slot:\s*([ab])', out)
+        if m:
+            partition = f'boot_{m.group(1)}'
 
     res = run_command(
         [settings.FASTBOOT_BIN, '-s', device.serial, 'flash', partition,
