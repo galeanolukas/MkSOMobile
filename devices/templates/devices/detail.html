@@ -3,10 +3,25 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h1 class="h3 mb-0"><code>{{ device.serial }}</code></h1>
-  <form method="post" action="{% url 'devices:collect' device.pk %}">
-    {% csrf_token %}
-    <button class="btn btn-success" type="submit">Recolectar información</button>
-  </form>
+  <div class="d-flex gap-2">
+    {% if has_bootimg %}
+    <form method="post" action="{% url 'devices:build_image' device.pk %}">
+      {% csrf_token %}
+      <button class="btn btn-warning" type="submit">Generar boot_adb.img</button>
+    </form>
+    {% endif %}
+    {% if has_adbimg and device.state == 'fastboot' %}
+    <form method="post" action="{% url 'devices:boot_live' device.pk %}"
+          onsubmit="return confirm('¿Arrancar boot_adb.img en RAM (sin flashear)?')">
+      {% csrf_token %}
+      <button class="btn btn-danger" type="submit">Arranque live</button>
+    </form>
+    {% endif %}
+    <form method="post" action="{% url 'devices:collect' device.pk %}">
+      {% csrf_token %}
+      <button class="btn btn-success" type="submit">Recolectar información</button>
+    </form>
+  </div>
 </div>
 
 <div class="row">

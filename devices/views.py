@@ -1,6 +1,8 @@
 import shutil
+import zipfile
 from pathlib import Path
 
+from django.conf import settings
 from django.contrib import messages
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -64,10 +66,14 @@ def device_detail(request, pk):
     _sweep_stale_packages()
     device = get_object_or_404(Device, pk=pk)
     latest = device.packages.first()
+    workdir = (Path(settings.PACKAGES_DIR) / f'pkg_{latest.pk}') if latest \
+        else None
     return render(request, 'devices/detail.html', {
         'device': device,
         'latest_package': latest,
         'packages': device.packages.all()[:10],
+        'has_bootimg': bool(workdir and (workdir / 'boot.img').exists()),
+        'has_adbimg': bool(workdir and (workdir / 'boot_adb.img').exists()),
     })
 
 
@@ -117,6 +123,92 @@ def devices_purge_offline(request):
         count += 1
     messages.info(request, f'{count} dispositivo(s) offline eliminado(s)')
     return redirect('devices:list')
+
+
+def _rewrite_package_zip(pkg, workdir: Path):
+    """Regenera el ZIP del paquete incluyendo los artefactos nuevos."""
+    zip_path = Path(pkg.path)
+    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for item in sorted(workdir.rglob('*')):
+            if item.is_file():
+                zf.write(item, item.relative_to(workdir))
+
+
+@require_POST
+def build_adb_image(request, pk):
+    """Genera boot_adb.img a partir del boot.img del último paquete done."""
+    from .services import image_builder
+
+    device = get_object_or_404(Device, pk=pk)
+    pkg = device.packages.filter(status='done', path__gt='').first()
+    if not pkg:
+        messages.warning(request, 'No hay ningún paquete completado con '
+                                  'boot.img para este dispositivo')
+        return redirect('devices:detail', pk=pk)
+    workdir = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}'
+    src = workdir / 'boot.img'
+    if not src.exists():
+        messages.warning(request, f'El paquete #{pkg.pk} no contiene boot.img '
+                                  '(la extracción falló en su momento)')
+        return redirect('devices:detail', pk=pk)
+
+    extra = {}
+    mp_path = Path(settings.WORK_DIR) / 'tools' / 'micropython'
+    if mp_path.exists():
+        extra['sbin/micropython'] = mp_path.read_bytes()
+
+    try:
+        result = image_builder.build_adb_bootimg(
+            src, workdir / 'boot_adb.img', extra_files=extra)
+        pkg.append_log(
+            f'[IMG] boot_adb.img generado: ramdisk {result.ramdisk_size_new}B '
+            f'({result.ramdisk_format}), props: '
+            f'{", ".join(result.props_patched) or "ninguna"}'
+            + (f', extras: {", ".join(result.extra_files)}'
+               if result.extra_files else ''))
+        pkg.append_log(
+            '[IMG] AVISO: requiere bootloader desbloqueado y vbmeta con '
+            'verity/verification desactivados para arrancar')
+        _rewrite_package_zip(pkg, workdir)
+        messages.success(request, 'boot_adb.img generado e incluido en el '
+                                  'paquete (botón Descargar paquete)')
+    except Exception as exc:
+        messages.error(request, f'Error generando la imagen: {exc}')
+    return redirect('devices:detail', pk=pk)
+
+
+@require_POST
+def boot_live(request, pk):
+    """Arranca boot_adb.img en RAM vía `fastboot boot` (sin flashear)."""
+    from .services.runner import run_command, command_exists
+
+    device = get_object_or_404(Device, pk=pk)
+    if device.state != 'fastboot':
+        messages.error(request, 'El dispositivo debe estar en modo fastboot '
+                                'para arranque live')
+        return redirect('devices:detail', pk=pk)
+    pkg = device.packages.filter(status='done', path__gt='').first()
+    img = (Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}' / 'boot_adb.img') \
+        if pkg else None
+    if not img or not img.exists():
+        messages.warning(request, 'No hay boot_adb.img: genera primero la '
+                                  'imagen ADB desde un paquete con boot.img')
+        return redirect('devices:detail', pk=pk)
+    if not command_exists(settings.FASTBOOT_BIN):
+        messages.error(request, 'fastboot no está instalado')
+        return redirect('devices:detail', pk=pk)
+
+    res = run_command(
+        [settings.FASTBOOT_BIN, '-s', device.serial, 'boot', str(img)],
+        timeout=60)
+    if res.ok:
+        messages.success(request, 'Imagen enviada: el dispositivo debería '
+                                  'arrancar en modo live (revisa `adb devices`)')
+    else:
+        tail = (res.stderr or res.stdout or '')[-300:]
+        messages.error(request, f'fastboot boot falló (rc={res.returncode}): '
+                                f'{tail}')
+    return redirect('devices:detail', pk=pk)
 
 
 def package_status(request, package_id):

@@ -96,6 +96,35 @@ plataforma (un MediaTek en fastboot sigue el flujo fastboot):
 > (apunta a `mtkclient.mtk:main`, que no existe). El proyecto llama a
 > `tools/mtk`, que ejecuta `mtkclient/mtk.py` con el python del `.venv`.
 
+## Generación de imagen de arranque ADB (boot_adb.img)
+
+Cuando un paquete incluye `boot.img`, en el detalle del dispositivo aparece
+el botón **Generar boot_adb.img**. La app:
+
+1. Desempaqueta la ramdisk (cpio newc + gzip, en Python puro, sin mkbootimg).
+2. Parchea `default.prop`/`prop.default` con:
+   `ro.secure=0`, `ro.debuggable=1`, `ro.adb.secure=0`,
+   `persist.sys.usb.config=adb`, `service.adb.root=1`
+   → adbd arranca sin autenticación y con root.
+3. Si existe `workdir/tools/micropython` (binario estático arm64 que
+   proporciones tú), lo añade como `sbin/micropython` en la ramdisk.
+4. Reempaqueta conservando kernel y el resto de secciones byte a byte,
+   recalculando `ramdisk_size` y el campo `id` (SHA-1 estilo mkbootimg).
+5. Regenera el ZIP del paquete incluyendo `boot_adb.img`.
+
+### Arranque live (sin flashear)
+
+Con el dispositivo en **fastboot**, el botón **Arranque live** ejecuta
+`fastboot boot boot_adb.img`: la imagen arranca en RAM sin escribir nada
+en el dispositivo. Si arranca, `adb devices` te da shell con acceso total.
+
+> ⚠️ **Requisitos**: bootloader desbloqueado y vbmeta con
+> `--disable-verity --disable-verification`. Con bootloader bloqueado,
+> `fastboot boot` lo rechazará y el flasheo manual vía BROM (mtkclient)
+> necesita también el vbmeta parcheado para que arranque.
+> Formatos de ramdisk soportados: **gzip** y sin compresión
+> (lz4/xz/zstd se detectan y se rechazan con aviso).
+
 ## API
 
 | Método | Ruta | Descripción |
