@@ -68,12 +68,18 @@ def device_detail(request, pk):
     latest = device.packages.first()
     workdir = (Path(settings.PACKAGES_DIR) / f'pkg_{latest.pk}') if latest \
         else None
+    flashable = [
+        {'key': key, 'file': fname, 'partition': part}
+        for key, (fname, part) in FLASHABLE.items()
+        if workdir and (workdir / fname).exists()
+    ]
     return render(request, 'devices/detail.html', {
         'device': device,
         'latest_package': latest,
         'packages': device.packages.all()[:10],
         'has_bootimg': bool(workdir and (workdir / 'boot.img').exists()),
         'has_adbimg': bool(workdir and (workdir / 'boot_adb.img').exists()),
+        'flashable': flashable,
     })
 
 
@@ -189,6 +195,55 @@ def build_adb_image(request, pk):
                                   'paquete (botón Descargar paquete)')
     except Exception as exc:
         messages.error(request, f'Error generando la imagen: {exc}')
+    return redirect('devices:detail', pk=pk)
+
+
+# Artefactos flasheables por fastboot: archivo -> partición destino.
+# Solo imágenes parcheadas/generadas; nunca las originales extraídas.
+FLASHABLE = {
+    'boot_adb': ('boot_adb.img', 'boot'),
+    'vbmeta_disabled': ('vbmeta_disabled.img', 'vbmeta'),
+    'vbmeta_system_disabled': ('vbmeta_system_disabled.img', 'vbmeta_system'),
+    'vbmeta_vendor_disabled': ('vbmeta_vendor_disabled.img', 'vbmeta_vendor'),
+}
+
+
+@require_POST
+def flash_fastboot(request, pk, artifact):
+    """ESCRIBE en el dispositivo vía `fastboot flash` (botón con confirmación)."""
+    from .services.runner import run_command, command_exists
+
+    device = get_object_or_404(Device, pk=pk)
+    if artifact not in FLASHABLE:
+        messages.error(request, 'Artefacto no flasheable')
+        return redirect('devices:detail', pk=pk)
+    filename, partition = FLASHABLE[artifact]
+    if device.state != 'fastboot':
+        messages.error(request, 'El dispositivo debe estar en modo fastboot')
+        return redirect('devices:detail', pk=pk)
+    pkg = device.packages.filter(status='done', path__gt='').first()
+    img = (Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}' / filename) \
+        if pkg else None
+    if not img or not img.exists():
+        messages.warning(request, f'No existe {filename} en el último paquete')
+        return redirect('devices:detail', pk=pk)
+    if not command_exists(settings.FASTBOOT_BIN):
+        messages.error(request, 'fastboot no está instalado')
+        return redirect('devices:detail', pk=pk)
+
+    res = run_command(
+        [settings.FASTBOOT_BIN, '-s', device.serial, 'flash', partition,
+         str(img)], timeout=60)
+    if res.ok:
+        messages.success(request,
+                         f'{filename} flasheado en {partition} correctamente')
+        if pkg:
+            pkg.append_log(f'[FLASH] fastboot flash {partition} {filename} '
+                           f'-> OK')
+    else:
+        tail = (res.stderr or res.stdout or '')[-300:]
+        messages.error(request, f'fastboot flash {partition} falló '
+                                f'(rc={res.returncode}): {tail}')
     return redirect('devices:detail', pk=pk)
 
 

@@ -13,6 +13,8 @@ urlpatterns = [
     path('api/devices/<int:pk>/build-image/', views.build_adb_image,
          name='build_image'),
     path('api/devices/<int:pk>/boot-live/', views.boot_live, name='boot_live'),
+    path('api/devices/<int:pk>/flash/<str:artifact>/', views.flash_fastboot,
+         name='flash'),
     path('api/devices/purge-offline/', views.devices_purge_offline,
          name='purge_offline'),
     path('api/packages/<int:package_id>/status/', views.package_status,

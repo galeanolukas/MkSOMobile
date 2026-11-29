@@ -17,6 +17,20 @@
       <button class="btn btn-danger" type="submit">Arranque live</button>
     </form>
     {% endif %}
+    {% if flashable and device.state == 'fastboot' %}
+    <div class="btn-group">
+      {% for item in flashable %}
+      <form method="post"
+            action="{% url 'devices:flash' device.pk item.key %}"
+            onsubmit="return confirm('ESCRITURA REAL: ¿flashear {{ item.file }} en {{ item.partition }}?')">
+        {% csrf_token %}
+        <button class="btn btn-outline-danger" type="submit"
+                title="fastboot flash {{ item.partition }} {{ item.file }}">
+          Flash {{ item.partition }}
+        </button>
+      {% endfor %}
+    </div>
+    {% endif %}
     <form method="post" action="{% url 'devices:collect' device.pk %}">
       {% csrf_token %}
       <button class="btn btn-success" type="submit">Recolectar información</button>
