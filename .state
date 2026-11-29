@@ -1,0 +1,1 @@
+{"flashmode": "XFLASH", "patched": true, "hwcode": 1799, "meid": "4a7a2e5c8557a0e3041eb0e5ac67504b", "socid": "c29aa38aad406decade685805ddd640389e908c5a548d78d68b13e93f8a4c5f3", "flashtype": "emmc", "flashsize": 62537072640, "target_config": {"sbc": true, "sla": true, "daa": true, "epp": false, "cert": true, "memread": true, "memwrite": true, "cmdC8": false}}

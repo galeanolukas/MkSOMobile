@@ -20,6 +20,16 @@ class GptParserTests(SimpleTestCase):
         self.assertEqual(boot['start'], 0x480000)
         self.assertEqual(boot['size'], 0x4000000)
 
+    def test_mtkclient_real_format(self):
+        """Formato real de `mtk printgpt` (mtkclient 2.x): Offset/Length."""
+        text = (FIXTURES / 'printgpt_mtkclient.txt').read_text()
+        parts = parse_gpt_output(text)
+        self.assertEqual(len(parts), 6)
+        boot = next(p for p in parts if p['name'] == 'boot')
+        self.assertEqual(boot['start'], 0x29A00000)
+        self.assertEqual(boot['size'], 0x4000000)
+        self.assertEqual(boot['end'], 0x29A00000 + 0x4000000 - 1)
+
     def test_key_value_format(self):
         text = (FIXTURES / 'printgpt_kv.txt').read_text()
         parts = parse_gpt_output(text)
