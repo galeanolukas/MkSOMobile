@@ -9,6 +9,9 @@ urlpatterns = [
     path('<int:pk>/', views.device_detail, name='detail'),
     path('api/devices/scan/', views.scan, name='scan'),
     path('api/devices/<int:pk>/collect/', views.collect, name='collect'),
+    path('api/devices/<int:pk>/delete/', views.device_delete, name='delete'),
+    path('api/devices/purge-offline/', views.devices_purge_offline,
+         name='purge_offline'),
     path('api/packages/<int:package_id>/status/', views.package_status,
          name='package_status'),
 ]

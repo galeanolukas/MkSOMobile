@@ -3,10 +3,17 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h1 class="h3 mb-0">Dispositivos</h1>
-  <form method="post" action="{% url 'devices:scan' %}">
-    {% csrf_token %}
-    <button class="btn btn-primary" type="submit">Escanear</button>
-  </form>
+  <div class="d-flex gap-2">
+    <form method="post" action="{% url 'devices:purge_offline' %}"
+          onsubmit="return confirm('¿Eliminar todos los dispositivos offline y sus paquetes?')">
+      {% csrf_token %}
+      <button class="btn btn-outline-danger" type="submit">Limpiar offline</button>
+    </form>
+    <form method="post" action="{% url 'devices:scan' %}">
+      {% csrf_token %}
+      <button class="btn btn-primary" type="submit">Escanear</button>
+    </form>
+  </div>
 </div>
 
 {% if devices %}
@@ -27,11 +34,22 @@
         </span>
       </td>
       <td>{{ device.model|default:'—' }}</td>
-      <td>{{ device.get_state_display }}</td>
-      <td>{{ device.last_seen|date:'d/m/Y H:i:s' }}</td>
       <td>
+        {% if device.state == 'offline' %}
+        <span class="text-muted">{{ device.get_state_display }}</span>
+        {% else %}
+        {{ device.get_state_display }}
+        {% endif %}
+      </td>
+      <td>{{ device.last_seen|date:'d/m/Y H:i:s' }}</td>
+      <td class="d-flex gap-1">
         <a class="btn btn-sm btn-outline-secondary"
            href="{% url 'devices:detail' device.pk %}">Detalle</a>
+        <form method="post" action="{% url 'devices:delete' device.pk %}"
+              onsubmit="return confirm('¿Eliminar {{ device.serial }} y todos sus paquetes?')">
+          {% csrf_token %}
+          <button class="btn btn-sm btn-outline-danger" type="submit">Eliminar</button>
+        </form>
       </td>
     </tr>
     {% endfor %}
