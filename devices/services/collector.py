@@ -161,8 +161,12 @@ def _check_result(res, step: str, ctx, pkg, fatal: bool = True):
     (p.ej. dispositivo desconectado a mitad del proceso)."""
     _log(pkg, f'{step} rc={res.returncode}')
     if res.timed_out:
+        tail = (res.stdout or res.stderr or '')[-400:].strip()
+        if tail:
+            _log(pkg, f'{step} salida parcial: {tail}')
         msg = f'{step}: timeout tras {settings.CMD_TIMEOUT_LONG}s — ' \
-              'dispositivo desconectado o sin respuesta'
+              'dispositivo desconectado o sin respuesta (en BROM, reconecta ' \
+              'el USB con el móvil apagado y reintenta enseguida)'
         if fatal:
             raise RuntimeError(msg)
         ctx['warnings'].append(msg)

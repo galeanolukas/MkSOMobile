@@ -42,6 +42,20 @@ mkdir -p workdir/packages
 echo "==> Migraciones de base de datos"
 python manage.py migrate
 
+# Avisos para uso con hardware real
+if [ -d ./mtkclient ]; then
+    if ! ls /etc/udev/rules.d/ | grep -q "mtk"; then
+        echo ""
+        echo "NOTA (BROM/Preloader): instala las reglas udev de mtkclient:"
+        echo "  sudo cp mtkclient/Setup/Linux/*.rules /etc/udev/rules.d/"
+        echo "  sudo udevadm control --reload-rules && sudo udevadm trigger"
+    fi
+    if systemctl is-active --quiet ModemManager 2>/dev/null; then
+        echo "NOTA: ModemManager está activo y puede interferir con BROM:"
+        echo "  sudo systemctl stop ModemManager"
+    fi
+fi
+
 echo ""
 echo "Listo. Para arrancar:"
 echo "  source .venv/bin/activate"
