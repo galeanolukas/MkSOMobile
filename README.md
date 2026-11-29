@@ -71,8 +71,11 @@ plataforma (un MediaTek en fastboot sigue el flujo fastboot):
 - **ADB** (Android arrancado): `getprop` de las propiedades clave →
   si hay root, lista `/dev/block/*/by-name` y extrae `boot`/`vendor_boot`
   por `adb pull` → twrpdtgen/offsets.
-- **BROM/Preloader** (solo MediaTek): `mtk identify` → `mtk printgpt` →
-  `mtk r boot boot.img` (+ `vendor_boot` si existe) → twrpdtgen → offsets.
+- **BROM/Preloader** (solo MediaTek): check USB → `mtk printgpt` →
+  `mtk r boot` (+ `vendor_boot` y todas las `vbmeta*` presentes en la GPT)
+  → **parcheo vbmeta** (copias `vbmeta*_disabled.img` con flags `0x3`,
+  equivalente a `avbtool --disable-verity --disable-verification`)
+  → twrpdtgen → offsets.
 
 ### Cómo entrar en BROM (MediaTek, p.ej. Redmi Note 9 / merlin)
 

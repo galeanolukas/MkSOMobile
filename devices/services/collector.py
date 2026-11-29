@@ -150,11 +150,16 @@ def _collect_brom(ctx):
         _analyze_boot(ctx)
         return
 
-    for part in ('boot', 'vendor_boot'):
-        if part == 'vendor_boot' and not any(
-                p['name'] == 'vendor_boot' for p in ctx['partitions']):
-            _log(pkg, '[MTK] No existe vendor_boot, se omite')
-            continue
+    part_names = {p['name'] for p in ctx['partitions']}
+    to_extract = ['boot']
+    if 'vendor_boot' in part_names:
+        to_extract.append('vendor_boot')
+    else:
+        _log(pkg, '[MTK] No existe vendor_boot, se omite')
+    to_extract += sorted(p for p in part_names if p.startswith('vbmeta'))
+
+    vbmeta_files = []
+    for part in to_extract:
         out = workdir / f'{part}.img'
         _log(pkg, f'[MTK] Extrayendo {part} -> {out.name} (puede tardar)...')
         res = run_command(
@@ -165,10 +170,32 @@ def _collect_brom(ctx):
         ctx['steps'].append({'step': f'mtk r {part}', 'ok': ok})
         if ok and part == 'boot':
             ctx['boot_image'] = out
+        elif ok and part.startswith('vbmeta'):
+            vbmeta_files.append(out)
         elif not ok:
             ctx['warnings'].append(f'No se pudo extraer {part}.img')
 
+    _patch_vbmetas(ctx, vbmeta_files)
     _analyze_boot(ctx)
+
+
+def _patch_vbmetas(ctx, vbmeta_files: list):
+    """Genera copias parcheadas (flags 0x3) de los vbmeta extraídos."""
+    from .vbmeta import patch_vbmeta_file, parse_vbmeta
+    pkg, workdir = ctx['pkg'], ctx['workdir']
+    for src in vbmeta_files:
+        dst = src.with_name(src.stem + '_disabled.img')
+        try:
+            info = patch_vbmeta_file(src, dst)
+            ctx['steps'].append(
+                {'step': f'vbmeta patch {src.name}', 'ok': True})
+            ctx['device_info'].setdefault('vbmeta', {})[src.stem] = info
+            _log(pkg, f'[VBMeta] {dst.name} generado '
+                      f'(flags 0x{info["flags"]:x} -> '
+                      f'0x{info["flags"] | 3:x})')
+        except ValueError as exc:
+            ctx['warnings'].append(f'vbmeta {src.name}: {exc}')
+            _log(pkg, f'[VBMeta] {src.name} no es una imagen AVB válida')
 
 
 def _check_result(res, step: str, ctx, pkg, fatal: bool = True):
