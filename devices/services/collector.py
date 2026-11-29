@@ -591,6 +591,16 @@ def _finish(ctx):
 
     (workdir / 'report.md').write_text(_render_report(ctx, info))
 
+    if ctx.get('boot_image'):
+        try:
+            from .pmos import write_pmos_package
+            pkg_dir = write_pmos_package(workdir, device, ctx)
+            _log(pkg, f'[PMOS] device package en {pkg_dir.name}/')
+            ctx['steps'].append({'step': 'pmos deviceinfo', 'ok': True})
+        except Exception as exc:
+            _log(pkg, f'[PMOS] No se pudo generar deviceinfo: {exc}')
+            ctx['warnings'].append(f'pmos deviceinfo: {exc}')
+
     zip_path = workdir.parent / f'{device.serial}_pkg{pkg.pk}.zip'
     _log(pkg, f'Empaquetando {zip_path.name}...')
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:

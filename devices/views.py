@@ -215,6 +215,23 @@ def run_probes(request, pk):
             md += [f'## {name}', '```', r['output'] or r['error'] or
                    '(vacío)', '```', '']
         (workdir / 'probes.md').write_text('\n'.join(md))
+        try:
+            from .services.pmos import write_pmos_package
+            pkg_device = pkg.device
+            ctx = {
+                'offsets': json.loads(
+                    (workdir / 'offsets.json').read_text())
+                if (workdir / 'offsets.json').exists() else {},
+                'boot_image': workdir / 'boot.img'
+                if (workdir / 'boot.img').exists() else None,
+                'partitions': json.loads(
+                    (workdir / 'partitions.json').read_text()).get(
+                        'partitions', [])
+                if (workdir / 'partitions.json').exists() else [],
+            }
+            write_pmos_package(workdir, pkg_device, ctx)
+        except Exception:
+            pass
         _rewrite_package_zip(pkg, workdir)
         pkg.append_log(f'[ADB] Sondas ejecutadas: {ok_count}/'
                        f'{len(ADB_PROBES)} ok -> probes.json/probes.md')
