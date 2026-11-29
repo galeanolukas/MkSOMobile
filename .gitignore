@@ -47,3 +47,7 @@ staticfiles/
 # OS
 .DS_Store
 Thumbs.db
+
+# MTK Device Kit
+workdir/
+mtkclient/

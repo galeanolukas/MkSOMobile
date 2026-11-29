@@ -1,0 +1,97 @@
+{% extends 'base.html' %}
+{% block title %}{{ device.serial }} — MTK Device Kit{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="h3 mb-0"><code>{{ device.serial }}</code></h1>
+  <form method="post" action="{% url 'devices:collect' device.pk %}">
+    {% csrf_token %}
+    <button class="btn btn-success" type="submit">Recolectar información</button>
+  </form>
+</div>
+
+<div class="row">
+  <div class="col-md-4">
+    <div class="card shadow-sm mb-3">
+      <div class="card-header">Información</div>
+      <ul class="list-group list-group-flush">
+        <li class="list-group-item"><strong>Plataforma:</strong> {{ device.get_platform_display }}</li>
+        <li class="list-group-item"><strong>Modelo:</strong> {{ device.model|default:'—' }}</li>
+        <li class="list-group-item"><strong>Codename:</strong> {{ device.codename|default:'—' }}</li>
+        <li class="list-group-item"><strong>Estado:</strong> {{ device.get_state_display }}</li>
+        <li class="list-group-item"><strong>Última conexión:</strong> {{ device.last_seen|date:'d/m/Y H:i:s' }}</li>
+      </ul>
+      {% if device.extra %}
+      <div class="card-body">
+        <pre class="small mb-0">{{ device.extra|pprint }}</pre>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="card shadow-sm">
+      <div class="card-header">Paquetes anteriores</div>
+      <ul class="list-group list-group-flush">
+        {% for pkg in packages %}
+        <li class="list-group-item d-flex justify-content-between">
+          <span>#{{ pkg.pk }} — {{ pkg.get_status_display }}</span>
+          {% if pkg.status == 'done' %}
+          <a href="{% url 'packages:download' pkg.pk %}">Descargar</a>
+          {% endif %}
+        </li>
+        {% empty %}
+        <li class="list-group-item text-muted">Ninguno aún</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+
+  <div class="col-md-8">
+    <div class="card shadow-sm">
+      <div class="card-header d-flex justify-content-between">
+        <span>Log de recolección</span>
+        {% if latest_package %}
+        <span class="badge bg-secondary" id="pkg-status">{{ latest_package.get_status_display }}</span>
+        {% endif %}
+      </div>
+      <div class="card-body">
+        {% if latest_package %}
+        <div id="download-link" class="mb-2"></div>
+        <pre id="pkg-log" class="bg-dark text-light p-3 rounded small"
+             style="max-height:480px;overflow:auto;white-space:pre-wrap">{{ latest_package.log }}</pre>
+        {% else %}
+        <p class="text-muted mb-0">Aún no se ha lanzado ninguna recolección.</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if latest_package %}
+<script>
+(function () {
+  const statusUrl = "{% url 'devices:package_status' latest_package.pk %}";
+  const logEl = document.getElementById('pkg-log');
+  const statusEl = document.getElementById('pkg-status');
+  const dlEl = document.getElementById('download-link');
+  async function poll() {
+    try {
+      const r = await fetch(statusUrl);
+      const data = await r.json();
+      logEl.textContent = data.log;
+      logEl.scrollTop = logEl.scrollHeight;
+      statusEl.textContent = data.status;
+      if (data.download_url && !dlEl.innerHTML) {
+        dlEl.innerHTML = '<a class="btn btn-sm btn-primary" href="' +
+          data.download_url + '">Descargar paquete</a>';
+      }
+      if (data.status === 'running' || data.status === 'pending') {
+        setTimeout(poll, 2000);
+      }
+    } catch (e) { setTimeout(poll, 4000); }
+  }
+  poll();
+})();
+</script>
+{% endif %}
+{% endblock %}

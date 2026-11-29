@@ -1,0 +1,10 @@
+[LIB]: [32mLoading payload from mt6789_payload.bin, 0x264 bytes
+[LIB]: [32mSuccessfully sent payload
+GPT Table:
+
+  0   preloader      0x0000000000  0x0000400000  0x00003fffff
+  1   pgpt           0x0000400000  0x0000080000  0x000047ffff
+  2   boot           0x0000480000  0x0004000000  0x000447ffff
+  3   vendor_boot    0x0004480000  0x0004000000  0x000847ffff
+  4   super          0x0008480000  0x2000000000  0x208047ffff
+  5   userdata       0x2080480000  0x8f80000000  0xaf8047ffff

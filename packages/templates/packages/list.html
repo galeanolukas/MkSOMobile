@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block title %}Paquetes — MTK Device Kit{% endblock %}
+{% block content %}
+<h1 class="h3 mb-3">Paquetes generados</h1>
+
+{% if packages %}
+<table class="table table-striped bg-white shadow-sm">
+  <thead class="table-dark">
+    <tr>
+      <th>#</th><th>Dispositivo</th><th>Fecha</th><th>Estado</th><th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for pkg in packages %}
+    <tr>
+      <td>{{ pkg.pk }}</td>
+      <td><code>{{ pkg.device.serial }}</code></td>
+      <td>{{ pkg.created_at|date:'d/m/Y H:i' }}</td>
+      <td>
+        <span class="badge bg-{% if pkg.status == 'done' %}success{% elif pkg.status == 'error' %}danger{% else %}secondary{% endif %}">
+          {{ pkg.get_status_display }}
+        </span>
+      </td>
+      <td>
+        {% if pkg.status == 'done' %}
+        <a class="btn btn-sm btn-primary"
+           href="{% url 'packages:download' pkg.pk %}">Descargar ZIP</a>
+        {% elif pkg.status == 'error' %}
+        <a class="btn btn-sm btn-outline-danger"
+           href="{% url 'devices:detail' pkg.device.pk %}">Ver log</a>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="alert alert-secondary">Aún no hay paquetes generados.</div>
+{% endif %}
+{% endblock %}

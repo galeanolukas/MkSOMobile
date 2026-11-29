@@ -1,0 +1,9 @@
+Django==5.2.19
+twrpdtgen==3.0.0
+
+# mtkclient no está publicado en PyPI. Para soporte MediaTek (BROM/Preloader)
+# hay que instalarlo desde el repositorio oficial:
+#   git clone https://github.com/bkerler/mtkclient.git /opt/mtkclient
+#   pip install -e /opt/mtkclient
+# setup.sh lo instala automáticamente si se pasa la variable MTKCLIENT_DIR
+# o si existe ./mtkclient en el directorio del proyecto.

@@ -1,0 +1,111 @@
+# MTK Device Kit
+
+Herramienta web (Django 5 + Python 3) de **solo lectura** para recopilar
+información de dispositivos Android conectados por USB y generar un
+**paquete de adaptación** (device tree tipo TWRP/postmarketOS, offsets de
+flasheo, tabla de particiones e informe).
+
+> No es un recovery ni un sistema operativo. No escribe nada en el
+> dispositivo: todos los comandos ejecutados son de lectura.
+
+## Requisitos
+
+- Linux (probado en Ubuntu 22.04+), Python 3.10+
+- `adb` y `fastboot`: `sudo apt install android-tools-adb android-tools-fastboot`
+- `unpack_bootimg` (opcional): paquete `android-tools`
+- **mtkclient** (necesario para MediaTek en modo BROM/Preloader).
+  No está en PyPI; se instala desde el repo:
+
+  ```bash
+  git clone https://github.com/bkerler/mtkclient.git
+  pip install -e mtkclient   # dentro del venv
+  # o: MTKCLIENT_DIR=./mtkclient ./setup.sh
+  ```
+
+## Instalación
+
+```bash
+./setup.sh
+source .venv/bin/activate
+python manage.py runserver
+```
+
+Abre http://localhost:8000
+
+`setup.sh` crea el venv, instala `requirements.txt` (Django pinneado,
+twrpdtgen), instala mtkclient si está clonado en `./mtkclient` (o en la ruta
+indicada por `MTKCLIENT_DIR`) y ejecuta las migraciones sobre SQLite.
+
+## Uso
+
+1. Conecta el dispositivo por USB en uno de estos modos:
+   - **ADB** (Android arrancado con depuración USB)
+   - **Fastboot** (`adb reboot bootloader` o Vol- + Power)
+   - **BROM/Preloader** (MediaTek apagado; mtkclient lo detecta al conectar)
+2. En la web: **Escanear** → aparece en la lista con plataforma detectada
+   (MediaTek/Qualcomm se deduce en runtime, no se asume por modelo).
+3. **Detalle → Recolectar información**: lanza la recolección en un thread
+   en background; el log se actualiza solo (polling cada 2 s).
+4. Al terminar, **Descargar ZIP** con:
+
+   ```
+   device_tree/      esqueleto generado por twrpdtgen (si boot.img disponible)
+   offsets.json      deviceinfo_flash_offset_* y metadatos de la cabecera
+   partitions.json   tabla GPT parseada
+   gpt_raw.txt       salida cruda de mtk printgpt
+   device_info.json  getvar all / props / mtk identify
+   boot.img          imagen extraída (si fue posible)
+   report.md         resumen legible
+   ```
+
+## Flujo por plataforma
+
+- **MediaTek**: `mtk identify` → `mtk printgpt` → `mtk r boot boot.img`
+  (+ `vendor_boot` si existe en la GPT) → twrpdtgen → análisis de offsets.
+- **Qualcomm**: `fastboot getvar all` → intento `fastboot fetch boot` →
+  intento `adb pull` (solo si hay root) → twrpdtgen/offsets si se obtuvo
+  boot.img; si no, el paquete se genera igualmente con un aviso.
+
+## API
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| POST | `/api/devices/scan/` | Escanea adb/fastboot/BROM |
+| POST | `/api/devices/<id>/collect/` | Lanza recolección en background |
+| GET | `/api/packages/<id>/status/` | Estado + log (polling) |
+| GET | `/api/packages/<id>/download/` | Descarga el ZIP |
+
+## Configuración (variables de entorno)
+
+- `DJANGO_SECRET_KEY`, `DJANGO_DEBUG`, `DJANGO_ALLOWED_HOSTS`
+- `DB_ENGINE`/`DB_NAME`/`DB_USER`/`DB_PASSWORD`/`DB_HOST`/`DB_PORT`
+  (SQLite por defecto; preparado para PostgreSQL)
+- `MTKDK_WORK_DIR` — dónde se guardan artefactos y ZIPs (def. `./workdir`)
+- `ADB_BIN`, `FASTBOOT_BIN`, `MTK_BIN`, `TWRPDTGEN_BIN`, `UNPACK_BOOTIMG_BIN`
+
+## Pruebas
+
+```bash
+python manage.py test devices
+```
+
+Los tests cubren el parser de la salida de `printgpt` (varios formatos) y el
+análisis de cabeceras `boot.img` (v1 con offsets, v4/GKI sin direcciones,
+magic inválido) — no requieren dispositivo.
+
+## Limitaciones conocidas
+
+- **Solo lectura**: no se implementa `flash`/`erase` ni desbloqueo.
+- mtkclient debe estar instalado manualmente (no está en PyPI).
+- El parser de `printgpt` es tolerante pero depende del formato de salida
+  de la versión de mtkclient instalada; el crudo siempre se guarda en
+  `gpt_raw.txt`.
+- En Qualcomm, extraer `boot.img` suele requerir root o un bootloader con
+  `fetch`; si no hay forma, el paquete se genera sin device tree.
+- El device tree de twrpdtgen es un **esqueleto de partida**, no un árbol
+  listo para compilar.
+- La recolección corre en un `threading.Thread` del proceso web: con
+  `runserver` es suficiente para uso local; para producción habría que
+  moverlo a celery/django-q y usar un ASGI/worker real.
+- `fastboot fetch` y comandos BROM pueden requerir permisos: instala reglas
+  udev o ejecuta con los permisos adecuados.
