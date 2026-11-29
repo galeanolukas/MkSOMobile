@@ -9,7 +9,7 @@ urlpatterns = [
     path('<int:pk>/', views.device_detail, name='detail'),
     path('api/devices/scan/', views.scan, name='scan'),
     path('api/devices/scan-status/', views.scan_status, name='scan_status'),
-    path('api/devices/<int:pk>/reboot/', views.reboot_fastboot,
+    path('api/devices/<int:pk>/reboot/<str:target>/', views.reboot_device,
          name='reboot'),
     path('api/devices/<int:pk>/verify-adb/', views.verify_adb,
          name='verify_adb'),

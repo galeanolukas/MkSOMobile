@@ -74,15 +74,35 @@
         <li class="list-group-item"><strong>Estado:</strong> {{ device.get_state_display }}</li>
         <li class="list-group-item"><strong>Última conexión:</strong> {{ device.last_seen|date:'d/m/Y H:i:s' }}</li>
       </ul>
-      {% if device.state == 'fastboot' %}
+      {% if device.state == 'adb' or device.state == 'fastboot' %}
       <div class="card-footer">
-        <form method="post" action="{% url 'devices:reboot' device.pk %}"
-              onsubmit="return confirm('¿Reiniciar el dispositivo (fastboot reboot)?')">
-          {% csrf_token %}
-          <button class="btn btn-sm btn-outline-secondary" type="submit">
-            Reiniciar dispositivo
-          </button>
-        </form>
+        <div class="small text-muted mb-1">Reiniciar a:</div>
+        <div class="d-flex gap-1">
+          <form method="post"
+                action="{% url 'devices:reboot' device.pk 'system' %}"
+                onsubmit="return confirm('¿Reiniciar a sistema?')">
+            {% csrf_token %}
+            <button class="btn btn-sm btn-outline-secondary" type="submit">
+              Sistema
+            </button>
+          </form>
+          <form method="post"
+                action="{% url 'devices:reboot' device.pk 'bootloader' %}"
+                onsubmit="return confirm('¿Reiniciar a fastboot/bootloader?')">
+            {% csrf_token %}
+            <button class="btn btn-sm btn-outline-secondary" type="submit">
+              Fastboot
+            </button>
+          </form>
+          <form method="post"
+                action="{% url 'devices:reboot' device.pk 'recovery' %}"
+                onsubmit="return confirm('¿Reiniciar a recovery?')">
+            {% csrf_token %}
+            <button class="btn btn-sm btn-outline-secondary" type="submit">
+              Recovery
+            </button>
+          </form>
+        </div>
       </div>
       {% endif %}
       {% if device.extra %}

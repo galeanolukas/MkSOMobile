@@ -147,27 +147,51 @@ def verify_adb(request, pk):
     return redirect('devices:detail', pk=pk)
 
 
+# Destinos de reinicio soportados por modo de conexión.
+_REBOOT_TARGETS = {
+    'adb': {
+        'system': ['reboot'],
+        'bootloader': ['reboot', 'bootloader'],
+        'recovery': ['reboot', 'recovery'],
+    },
+    'fastboot': {
+        'system': ['reboot'],
+        'bootloader': ['reboot-bootloader'],
+        'recovery': ['reboot', 'recovery'],
+    },
+}
+
+
 @require_POST
-def reboot_fastboot(request, pk):
-    """Reinicia el dispositivo desde fastboot (`fastboot reboot`)."""
+def reboot_device(request, pk, target):
+    """Reinicia el dispositivo a system/bootloader/recovery según el modo
+    en que esté conectado (adb o fastboot)."""
     from .services.runner import run_command, command_exists
 
     device = get_object_or_404(Device, pk=pk)
-    if device.state != 'fastboot':
-        messages.error(request, 'El dispositivo debe estar en modo fastboot')
+    targets = _REBOOT_TARGETS.get(device.state)
+    if targets is None:
+        messages.error(request, f'No se puede reiniciar desde el estado '
+                                f"'{device.state}' (solo adb o fastboot)")
         return redirect('devices:detail', pk=pk)
-    if not command_exists(settings.FASTBOOT_BIN):
-        messages.error(request, 'fastboot no está instalado')
+    args = targets.get(target)
+    if args is None:
+        messages.error(request, f"Destino de reinicio '{target}' no válido")
         return redirect('devices:detail', pk=pk)
-    res = run_command([settings.FASTBOOT_BIN, '-s', device.serial, 'reboot'],
-                      timeout=30)
+
+    binary = (settings.ADB_BIN if device.state == 'adb'
+              else settings.FASTBOOT_BIN)
+    if not command_exists(binary):
+        messages.error(request, f'{binary} no está instalado')
+        return redirect('devices:detail', pk=pk)
+
+    res = run_command([binary, '-s', device.serial] + args, timeout=30)
     if res.ok:
-        messages.success(request, 'Reinicio enviado al dispositivo')
+        messages.success(request, f'Reinicio a {target} enviado al dispositivo')
         Device.objects.filter(pk=device.pk).update(state='offline')
     else:
         tail = (res.stderr or res.stdout or '')[-300:]
-        messages.error(request, f'fastboot reboot falló '
-                                f'(rc={res.returncode}): {tail}')
+        messages.error(request, f'reboot falló (rc={res.returncode}): {tail}')
     return redirect('devices:detail', pk=pk)
 
 
