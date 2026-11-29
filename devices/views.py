@@ -103,6 +103,11 @@ def device_detail(request, pk):
             flashable.append({'key': key, 'file': fname, 'partition': part})
             source_pkgs[pkg.pk] = pkg
     external = [p for p in source_pkgs.values() if p.device_id != device.pk]
+    sibling = None
+    if device.state != 'fastboot' and device.codename:
+        sibling = Device.objects.filter(
+            codename=device.codename, state='fastboot'
+        ).exclude(pk=device.pk).first()
     return render(request, 'devices/detail.html', {
         'device': device,
         'latest_package': latest,
@@ -111,6 +116,7 @@ def device_detail(request, pk):
         'has_adbimg': has_adbimg,
         'flashable': flashable,
         'artifact_source': external[0] if external else None,
+        'sibling': sibling,
         'steps': _build_steps(device, latest, has_bootimg, has_adbimg,
                               flashable),
     })
