@@ -1,10 +1,11 @@
 """Detección de dispositivos conectados por USB (ADB / Fastboot / BROM)."""
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from django.conf import settings
 
-from .runner import command_exists, run_command
+from .runner import run_command
 
 STATE_ADB = 'adb'
 STATE_FASTBOOT = 'fastboot'
@@ -126,39 +127,59 @@ def detect_fastboot_devices() -> list:
     return devices
 
 
+# VID de MediaTek y PIDs habituales de BROM / Preloader / DA.
+_MTK_VID = '0e8d'
+_MTK_PIDS = {
+    '0003': 'BROM',
+    '2000': 'Preloader', '2001': 'Preloader', '2002': 'Preloader',
+    '201c': 'Preloader', '20ff': 'Preloader',
+    '6000': 'DA', '6001': 'DA',
+}
+
+
+def _sysfs_attr(path: Path, attr: str) -> str:
+    try:
+        return (path / attr).read_text().strip()
+    except OSError:
+        return ''
+
+
 def detect_brom_devices() -> list:
-    """Detecta dispositivos MediaTek en modo BROM/Preloader con mtkclient."""
+    """Detecta dispositivos MediaTek en BROM/Preloader mirando el bus USB.
+
+    No usa mtkclient: `mtk <cmd>` se bloquea esperando al dispositivo, así
+    que aquí solo se inspecciona sysfs (/sys/bus/usb/devices).
+    """
     devices = []
-    if not command_exists(settings.MTK_BIN):
+    sysdir = Path('/sys/bus/usb/devices')
+    if not sysdir.exists():
         return devices
-    res = run_command(
-        [settings.MTK_BIN, 'identify'], timeout=settings.CMD_TIMEOUT_SHORT
-    )
-    text = res.output
-    if not text or 'da_handler' not in text and 'hw_code' not in text.lower() \
-            and 'meid' not in text.lower() and 'serial' not in text.lower():
-        # mtkclient no siempre devuelve 0 al identificar; filtramos por contenido.
-        if 'hw_code' not in text.lower() and 'detected' not in text.lower():
-            return devices
-    serial = ''
-    m = re.search(r'(?:serial|usbc serial)\s*[:=]\s*(\S+)', text, re.IGNORECASE)
-    if m:
-        serial = m.group(1)
-    if not serial:
-        m = re.search(r'0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4}', text)
-        serial = m.group(0) if m else 'mtk-brom'
-    model = ''
-    m = re.search(r'(?:device model|model)\s*[:=]\s*(.+)', text, re.IGNORECASE)
-    if m:
-        model = m.group(1).strip()
-    devices.append(DetectedDevice(
-        serial=serial,
-        state=STATE_BROM,
-        platform=PLATFORM_MEDIATEK,
-        model=model,
-        extra={'raw_identify': text[-2000:]},
-    ))
+    for dev in sorted(sysdir.iterdir()):
+        if _sysfs_attr(dev, 'idVendor') != _MTK_VID:
+            continue
+        pid = _sysfs_attr(dev, 'idProduct').lower()
+        if pid not in _MTK_PIDS:
+            continue
+        serial = _sysfs_attr(dev, 'serial') or f'{_MTK_VID}:{pid}@{dev.name}'
+        product = _sysfs_attr(dev, 'product')
+        devices.append(DetectedDevice(
+            serial=serial,
+            state=STATE_BROM,
+            platform=PLATFORM_MEDIATEK,
+            model=product,
+            extra={
+                'usb_vid': _MTK_VID,
+                'usb_pid': pid,
+                'usb_mode': _MTK_PIDS[pid],
+                'usb_path': dev.name,
+            },
+        ))
     return devices
+
+
+def mtk_brom_present() -> bool:
+    """True si hay algún dispositivo MediaTek en BROM/Preloader en el bus USB."""
+    return bool(detect_brom_devices())
 
 
 def scan_devices() -> list:

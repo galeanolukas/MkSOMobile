@@ -9,6 +9,21 @@ from .models import Device
 from .services import collector, detection
 
 
+def _sweep_stale_packages():
+    """Marca como error los paquetes pending/running sin thread vivo.
+
+    Cubre jobs colgados por reinicio del servidor o procesos muertos
+    (p.ej. dispositivo desconectado a mitad de recolección)."""
+    stale = DevicePackage.objects.filter(status__in=('pending', 'running'))
+    for pkg in stale:
+        if collector.is_job_active(pkg.pk):
+            continue
+        pkg.status = DevicePackage.Status.ERROR
+        pkg.save(update_fields=['status'])
+        pkg.append_log('[sistema] recolección interrumpida '
+                       '(proceso finalizado o dispositivo desconectado)')
+
+
 def device_list(request):
     devices = Device.objects.prefetch_related('packages').all()
     return render(request, 'devices/list.html', {'devices': devices})
@@ -16,6 +31,7 @@ def device_list(request):
 
 @require_POST
 def scan(request):
+    _sweep_stale_packages()
     found = detection.scan_devices()
     seen_serials = set()
     for det in found:
@@ -42,6 +58,7 @@ def scan(request):
 
 
 def device_detail(request, pk):
+    _sweep_stale_packages()
     device = get_object_or_404(Device, pk=pk)
     latest = device.packages.first()
     return render(request, 'devices/detail.html', {

@@ -115,16 +115,18 @@ def _collect_brom(ctx):
             'y ejecútalo con pip install -e . (ver README).'
         )
 
-    _log(pkg, '[MTK] Verificando modo BROM/Preloader...')
-    res = run_command([mtk, 'identify'], timeout=settings.CMD_TIMEOUT_SHORT)
-    ctx['steps'].append({'step': 'mtk identify', 'ok': res.ok})
-    _log(pkg, f'mtk identify rc={res.returncode}')
-    if res.not_found or res.timed_out:
-        raise RuntimeError(f'No se pudo contactar con el dispositivo: {res.stderr}')
-    ctx['device_info']['mtk_identify'] = res.output[-4000:]
+    from .detection import mtk_brom_present
+    _log(pkg, '[MTK] Comprobando dispositivo BROM/Preloader en el bus USB...')
+    if not mtk_brom_present():
+        raise RuntimeError(
+            'No hay ningún dispositivo MediaTek en BROM/Preloader en el bus USB. '
+            'Apaga el móvil, mantén Vol+ y conecta el USB.'
+        )
+    ctx['steps'].append({'step': 'usb brom check', 'ok': True})
 
     _log(pkg, '[MTK] Leyendo tabla de particiones (printgpt)...')
     res = run_command([mtk, 'printgpt'], timeout=settings.CMD_TIMEOUT_LONG)
+    _check_result(res, 'mtk printgpt', ctx, pkg)
     gpt_raw = res.output
     (workdir / 'gpt_raw.txt').write_text(gpt_raw)
     ctx['partitions'] = parse_gpt_output(gpt_raw)
@@ -143,15 +145,33 @@ def _collect_brom(ctx):
         res = run_command(
             [mtk, 'r', part, str(out)], timeout=settings.CMD_TIMEOUT_LONG
         )
+        _check_result(res, f'mtk r {part}', ctx, pkg, fatal=False)
         ok = res.ok and out.exists() and out.stat().st_size > 0
         ctx['steps'].append({'step': f'mtk r {part}', 'ok': ok})
-        _log(pkg, f'mtk r {part} rc={res.returncode}')
         if ok and part == 'boot':
             ctx['boot_image'] = out
         elif not ok:
             ctx['warnings'].append(f'No se pudo extraer {part}.img')
 
     _analyze_boot(ctx)
+
+
+def _check_result(res, step: str, ctx, pkg, fatal: bool = True):
+    """Registra el resultado de un comando y aborta si hubo timeout o fallo
+    (p.ej. dispositivo desconectado a mitad del proceso)."""
+    _log(pkg, f'{step} rc={res.returncode}')
+    if res.timed_out:
+        msg = f'{step}: timeout tras {settings.CMD_TIMEOUT_LONG}s — ' \
+              'dispositivo desconectado o sin respuesta'
+        if fatal:
+            raise RuntimeError(msg)
+        ctx['warnings'].append(msg)
+    elif not res.ok:
+        tail = (res.stderr or res.stdout or '')[-500:].strip()
+        if tail:
+            _log(pkg, f'{step} stderr: {tail}')
+        if fatal:
+            raise RuntimeError(f'{step} falló (rc={res.returncode}): {tail}')
 
 
 # ----------------------------------------------------- Fastboot (MTK y QC)
