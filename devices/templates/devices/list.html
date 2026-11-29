@@ -3,15 +3,16 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h1 class="h3 mb-0">Dispositivos</h1>
-  <div class="d-flex gap-2">
+  <div class="d-flex gap-2 align-items-center">
+    <span class="text-muted small">
+      <span class="spinner-border spinner-border-sm text-success"
+            role="status"></span>
+      detección automática
+    </span>
     <form method="post" action="{% url 'devices:purge_offline' %}"
           onsubmit="return confirm('¿Eliminar todos los dispositivos offline y sus paquetes?')">
       {% csrf_token %}
       <button class="btn btn-outline-danger" type="submit">Limpiar offline</button>
-    </form>
-    <form method="post" action="{% url 'devices:scan' %}">
-      {% csrf_token %}
-      <button class="btn btn-primary" type="submit">Escanear</button>
     </form>
   </div>
 </div>
@@ -24,8 +25,8 @@
 </div>
 {% elif devices %}
 <div class="alert alert-warning py-2">
-  Ningún dispositivo conectado ahora mismo. Conecta por USB y pulsa
-  <strong>Escanear</strong>:
+  <strong>Ningún dispositivo conectado ahora mismo.</strong>
+  Conecta por USB en uno de estos modos y aparecerá solo:
   <strong>BROM</strong> (MediaTek) = móvil apagado + Vol+/Vol- al enchufar;
   <strong>Fastboot</strong> = Vol- + Power; <strong>ADB</strong> = Android
   con depuración USB.
@@ -96,9 +97,8 @@
 </table>
 {% else %}
 <div class="alert alert-secondary">
-  <p class="mb-2"><strong>No hay dispositivos registrados.</strong></p>
-  <p class="mb-1">Conecta un móvil por USB en uno de estos modos y pulsa
-  <strong>Escanear</strong>:</p>
+  <p class="mb-2"><strong>Esperando dispositivo…</strong> La detección es
+  automática: conecta un móvil por USB en uno de estos modos:</p>
   <ul class="mb-0">
     <li><strong>BROM</strong> (MediaTek): móvil <em>apagado</em> + mantén
     Vol+ y Vol- al enchufar el USB</li>
@@ -107,4 +107,29 @@
   </ul>
 </div>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const statusUrl = "{% url 'devices:scan_status' %}";
+  let known = null;
+  async function poll() {
+    try {
+      const r = await fetch(statusUrl);
+      const data = await r.json();
+      const sig = JSON.stringify(
+        data.devices.map(d => d.pk + ':' + d.serial + ':' + d.state));
+      if (known === null) {
+        known = sig;
+      } else if (sig !== known) {
+        location.reload();
+        return;
+      }
+    } catch (e) { /* reintenta en el próximo ciclo */ }
+    setTimeout(poll, 3000);
+  }
+  setTimeout(poll, 1500);
+})();
+</script>
 {% endblock %}

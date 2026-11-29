@@ -60,6 +60,17 @@
         <li class="list-group-item"><strong>Estado:</strong> {{ device.get_state_display }}</li>
         <li class="list-group-item"><strong>Última conexión:</strong> {{ device.last_seen|date:'d/m/Y H:i:s' }}</li>
       </ul>
+      {% if device.state == 'fastboot' %}
+      <div class="card-footer">
+        <form method="post" action="{% url 'devices:reboot' device.pk %}"
+              onsubmit="return confirm('¿Reiniciar el dispositivo (fastboot reboot)?')">
+          {% csrf_token %}
+          <button class="btn btn-sm btn-outline-secondary" type="submit">
+            Reiniciar dispositivo
+          </button>
+        </form>
+      </div>
+      {% endif %}
       {% if device.extra %}
       <div class="card-body">
         <pre class="small mb-0">{{ device.extra|pprint }}</pre>

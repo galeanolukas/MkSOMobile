@@ -40,8 +40,8 @@ def device_list(request):
     })
 
 
-@require_POST
-def scan(request):
+def _apply_scan() -> list:
+    """Ejecuta la detección y actualiza la BD. Devuelve los Devices vistos."""
     _sweep_stale_packages()
     found = detection.scan_devices()
     seen_serials = set()
@@ -56,16 +56,63 @@ def scan(request):
             defaults={
                 'state': det.state,
                 'platform': platform,
-                'model': det.model or '',
-                'codename': det.codename or '',
+                'model': det.model or (existing.model if existing else ''),
+                'codename': (det.codename or
+                             (existing.codename if existing else '')),
                 'extra': det.extra,
             },
         )
     Device.objects.exclude(serial__in=seen_serials).update(state='offline')
+    return list(Device.objects.filter(serial__in=seen_serials))
+
+
+@require_POST
+def scan(request):
+    found = _apply_scan()
     if request.headers.get('Accept') == 'application/json':
         return JsonResponse({'found': len(found)})
     messages.success(request, f'{len(found)} dispositivo(s) detectado(s)')
     return redirect('devices:list')
+
+
+def scan_status(request):
+    """Polling automático desde la lista: detecta y devuelve el estado
+    actual sin recargar."""
+    devices = _apply_scan()
+    return JsonResponse({
+        'devices': [
+            {
+                'pk': d.pk,
+                'serial': d.serial,
+                'state': d.state,
+                'platform': d.platform,
+            } for d in devices
+        ],
+    })
+
+
+@require_POST
+def reboot_fastboot(request, pk):
+    """Reinicia el dispositivo desde fastboot (`fastboot reboot`)."""
+    from .services.runner import run_command, command_exists
+
+    device = get_object_or_404(Device, pk=pk)
+    if device.state != 'fastboot':
+        messages.error(request, 'El dispositivo debe estar en modo fastboot')
+        return redirect('devices:detail', pk=pk)
+    if not command_exists(settings.FASTBOOT_BIN):
+        messages.error(request, 'fastboot no está instalado')
+        return redirect('devices:detail', pk=pk)
+    res = run_command([settings.FASTBOOT_BIN, '-s', device.serial, 'reboot'],
+                      timeout=30)
+    if res.ok:
+        messages.success(request, 'Reinicio enviado al dispositivo')
+        Device.objects.filter(pk=device.pk).update(state='offline')
+    else:
+        tail = (res.stderr or res.stdout or '')[-300:]
+        messages.error(request, f'fastboot reboot falló '
+                                f'(rc={res.returncode}): {tail}')
+    return redirect('devices:detail', pk=pk)
 
 
 def _artifact_source(device, filename):
