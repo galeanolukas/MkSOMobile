@@ -127,10 +127,13 @@ def _api_from_fingerprint(fingerprint: str) -> int:
 
 
 def _collect_props(entries: list) -> dict:
-    """Junta todas las props 'key=value' de los *.prop de la ramdisk."""
+    """Junta todas las props 'key=value' de los *.prop de la ramdisk
+    (incluye prop.default / default.prop, que no llevan la extensión)."""
     props = {}
     for entry in entries:
-        if not entry.name.endswith('.prop'):
+        basename = entry.name.rsplit('/', 1)[-1]
+        if not (entry.name.endswith('.prop')
+                or basename in ('prop.default', 'default.prop')):
             continue
         for line in entry.data.decode(errors='replace').splitlines():
             line = line.strip()
@@ -163,8 +166,10 @@ def _synth_propdefault(entries: list) -> bytes:
                         and prop.endswith(f'.{key}')):
                     synth[root] = value
                     break
-    if 'ro.product.board' not in props and synth.get('ro.product.device'):
-        synth['ro.product.board'] = synth['ro.product.device']
+    if 'ro.product.board' not in props:
+        board = synth.get('ro.product.device') or props.get('ro.build.product')
+        if board:
+            synth['ro.product.board'] = board
 
     fingerprint = None
     if 'ro.system.build.fingerprint' not in props:
@@ -225,7 +230,13 @@ def build_dtgen_bootimg(src_path, dst_path) -> BuildResult:
     propdefault = _synth_propdefault(entries)
     extras = []
     if propdefault:
-        add_file(entries, 'prop.default', propdefault, mode=0o100644)
+        existing = next((e for e in entries if e.name == 'prop.default'),
+                        None)
+        if existing is not None:
+            # No reemplazar: se anexan las props sintetizadas a las reales.
+            existing.data = existing.data.rstrip(b'\n') + b'\n' + propdefault
+        else:
+            add_file(entries, 'prop.default', propdefault, mode=0o100644)
         extras.append('prop.default')
 
     has_fstab = any(e.name.endswith('recovery.fstab') for e in entries)
