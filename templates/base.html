@@ -11,6 +11,9 @@
 <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
   <div class="container">
     <a class="navbar-brand" href="{% url 'devices:list' %}">MTK Device Kit</a>
+    <span class="navbar-text text-white-50 d-none d-md-inline">
+      Recolección de información y generación de paquetes de adaptación para Android (solo lectura)
+    </span>
     <div class="navbar-nav">
       <a class="nav-link" href="{% url 'devices:list' %}">Dispositivos</a>
       <a class="nav-link" href="{% url 'packages:list' %}">Paquetes</a>
