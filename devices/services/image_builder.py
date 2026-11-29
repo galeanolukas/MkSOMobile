@@ -126,9 +126,8 @@ def _api_from_fingerprint(fingerprint: str) -> int:
         return 0
 
 
-def _synth_propdefault(entries: list) -> bytes:
-    """Sintetiza un prop.default para twrpdtgen a partir de las props que
-    ya existen en la ramdisk (p. ej. system/etc/ramdisk/build.prop)."""
+def _collect_props(entries: list) -> dict:
+    """Junta todas las props 'key=value' de los *.prop de la ramdisk."""
     props = {}
     for entry in entries:
         if not entry.name.endswith('.prop'):
@@ -138,6 +137,22 @@ def _synth_propdefault(entries: list) -> bytes:
             if line and not line.startswith('#') and '=' in line:
                 key, _, value = line.partition('=')
                 props.setdefault(key.strip(), value.strip())
+    return props
+
+
+def read_ramdisk_props(src_path) -> dict:
+    """Lee las props de los *.prop de la ramdisk de un boot.img."""
+    data = open(src_path, 'rb').read()
+    info = parse_bootimg(data)
+    parts = split_bootimg(data, info)
+    cpio_raw, _ = decompress_ramdisk(parts['ramdisk'])
+    return _collect_props(extract_newc(cpio_raw))
+
+
+def _synth_propdefault(entries: list) -> bytes:
+    """Sintetiza un prop.default para twrpdtgen a partir de las props que
+    ya existen en la ramdisk (p. ej. system/etc/ramdisk/build.prop)."""
+    props = _collect_props(entries)
 
     synth = {}
     for key in _PRODUCT_KEYS:

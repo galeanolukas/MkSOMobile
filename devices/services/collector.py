@@ -446,6 +446,35 @@ def _analyze_boot(ctx):
         _log(pkg, f'[ANALYSIS] Error: {exc}')
         return
 
+    try:
+        from .image_builder import read_ramdisk_props
+        props = read_ramdisk_props(boot)
+
+        def _product(key):
+            return props.get(f'ro.product.{key}') or next(
+                (v for k, v in props.items()
+                 if k.startswith('ro.product.') and k.endswith(f'.{key}')),
+                '')
+
+        device = ctx['device']
+        fields = {}
+        codename = _product('device')
+        model = _product('model')
+        brand = _product('brand')
+        if codename and device.codename != codename:
+            fields['codename'] = codename
+        if model and device.model != f'{brand} {model}'.strip():
+            fields['model'] = f'{brand} {model}'.strip()
+        if fields:
+            for field, value in fields.items():
+                setattr(device, field, value)
+            device.save(update_fields=list(fields))
+            _log(pkg, f"[ANALYSIS] Dispositivo identificado: "
+                      f"{fields.get('model', device.model)} "
+                      f"({fields.get('codename', device.codename)})")
+    except Exception as exc:
+        _log(pkg, f'[ANALYSIS] No se pudieron leer props de ramdisk: {exc}')
+
     import importlib.util
     module_ok = importlib.util.find_spec('twrpdtgen') is not None
     if module_ok or command_exists(settings.TWRPDTGEN_BIN):

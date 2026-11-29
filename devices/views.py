@@ -7,6 +7,7 @@ from django.contrib import messages
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
+from django.urls import reverse
 
 from packages.models import DevicePackage
 
@@ -68,6 +69,8 @@ def device_detail(request, pk):
     latest = device.packages.first()
     workdir = (Path(settings.PACKAGES_DIR) / f'pkg_{latest.pk}') if latest \
         else None
+    has_bootimg = bool(workdir and (workdir / 'boot.img').exists())
+    has_adbimg = bool(workdir and (workdir / 'boot_adb.img').exists())
     flashable = [
         {'key': key, 'file': fname, 'partition': part}
         for key, (fname, part) in FLASHABLE.items()
@@ -77,10 +80,102 @@ def device_detail(request, pk):
         'device': device,
         'latest_package': latest,
         'packages': device.packages.all()[:10],
-        'has_bootimg': bool(workdir and (workdir / 'boot.img').exists()),
-        'has_adbimg': bool(workdir and (workdir / 'boot_adb.img').exists()),
+        'has_bootimg': has_bootimg,
+        'has_adbimg': has_adbimg,
         'flashable': flashable,
+        'steps': _build_steps(device, latest, has_bootimg, has_adbimg,
+                              flashable),
     })
+
+
+def _build_steps(device, latest, has_bootimg, has_adbimg, flashable):
+    """Wizard del flujo: cada paso lleva su estado y sus acciones."""
+    pkg_done = bool(latest and latest.status == 'done')
+    pkg_running = bool(latest and latest.status in ('pending', 'running'))
+    fastboot = device.state == 'fastboot'
+    vbmeta = [f for f in flashable if f['key'].startswith('vbmeta')]
+    boot_adb = next((f for f in flashable if f['key'] == 'boot_adb'), None)
+
+    def form(url_name, label, cls, confirm='', args=None):
+        return {
+            'url': reverse(url_name, args=args or [device.pk]),
+            'label': label, 'cls': cls, 'confirm': confirm,
+        }
+
+    steps = [
+        {
+            'title': 'Recolectar información',
+            'hint': 'BROM: móvil apagado + Vol+/Vol- + USB al pulsar '
+                    'Recolectar. También funciona en fastboot o adb.',
+            'done': pkg_done and has_bootimg,
+            'running': pkg_running,
+            'forms': [] if (pkg_done and has_bootimg) or pkg_running else [
+                form('devices:collect', 'Recolectar información',
+                     'btn-success')],
+        },
+        {
+            'title': 'Generar boot_adb.img',
+            'hint': 'Ramdisk parcheada: adbd con root y sin autenticación.',
+            'done': has_adbimg,
+            'forms': [] if has_adbimg or not has_bootimg else [
+                form('devices:build_image', 'Generar boot_adb.img',
+                     'btn-warning')],
+        },
+        {
+            'title': 'Reiniciar a fastboot y escanear',
+            'hint': 'Apaga y arranca con Vol- + Power (o '
+                    '`adb reboot bootloader`); luego pulsa Escanear '
+                    'en la lista de dispositivos.',
+            'done': fastboot,
+            'forms': [],
+        },
+        {
+            'title': 'Probar arranque live (opcional)',
+            'hint': 'Arranca boot_adb.img en RAM, sin escribir. '
+                    'Ideal para validar antes de flashear.',
+            'done': False,
+            'forms': [
+                form('devices:boot_live', 'Arranque live', 'btn-danger',
+                     '¿Arrancar boot_adb.img en RAM (sin flashear)?')
+            ] if fastboot and has_adbimg else [],
+        },
+        {
+            'title': 'Flashear vbmeta parcheado',
+            'hint': 'Desactiva la verificación AVB (obligatorio una vez '
+                    'para que una imagen custom arranque).',
+            'done': False,
+            'forms': [
+                form('devices:flash', f'Flash {i["partition"]}',
+                     'btn-outline-danger',
+                     f'ESCRITURA REAL: ¿flashear {i["file"]} en '
+                     f'{i["partition"]}?',
+                     args=[device.pk, i['key']])
+                for i in vbmeta
+            ] if fastboot else [],
+        },
+        {
+            'title': 'Flashear boot_adb.img',
+            'hint': 'Instalación permanente. Tras esto el móvil arranca '
+                    'siempre con adb root.',
+            'done': False,
+            'forms': [
+                form('devices:flash', 'Flash boot', 'btn-danger',
+                     'ESCRITURA REAL: ¿flashear boot_adb.img en boot?',
+                     args=[device.pk, 'boot_adb'])
+            ] if fastboot and boot_adb else [],
+        },
+        {
+            'title': 'Verificar adb',
+            'hint': '`adb devices` → `adb shell id` debe mostrar uid=0.',
+            'done': device.state == 'adb',
+            'forms': [],
+        },
+    ]
+    for step in steps:
+        if not step['done']:
+            step['current'] = True
+            break
+    return steps
 
 
 @require_POST

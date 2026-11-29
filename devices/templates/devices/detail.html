@@ -3,43 +3,39 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
   <h1 class="h3 mb-0"><code>{{ device.serial }}</code></h1>
-  <div class="d-flex gap-2">
-    {% if has_bootimg %}
-    <form method="post" action="{% url 'devices:build_image' device.pk %}">
-      {% csrf_token %}
-      <button class="btn btn-warning" type="submit">Generar boot_adb.img</button>
-    </form>
-    {% endif %}
-    {% if has_adbimg and device.state == 'fastboot' %}
-    <form method="post" action="{% url 'devices:boot_live' device.pk %}"
-          onsubmit="return confirm('¿Arrancar boot_adb.img en RAM (sin flashear)?')">
-      {% csrf_token %}
-      <button class="btn btn-danger" type="submit">Arranque live</button>
-    </form>
-    {% endif %}
-    {% if flashable and device.state == 'fastboot' %}
-    <div class="btn-group">
-      {% for item in flashable %}
-      <form method="post"
-            action="{% url 'devices:flash' device.pk item.key %}"
-            onsubmit="return confirm('ESCRITURA REAL: ¿flashear {{ item.file }} en {{ item.partition }}?')">
-        {% csrf_token %}
-        <button class="btn btn-outline-danger" type="submit"
-                title="fastboot flash {{ item.partition }} {{ item.file }}">
-          Flash {{ item.partition }}
-        </button>
-      {% endfor %}
-    </div>
-    {% endif %}
-    <form method="post" action="{% url 'devices:collect' device.pk %}">
-      {% csrf_token %}
-      <button class="btn btn-success" type="submit">Recolectar información</button>
-    </form>
-  </div>
 </div>
 
 <div class="row">
   <div class="col-md-4">
+    <div class="card shadow-sm mb-3">
+      <div class="card-header">Flujo guiado</div>
+      <ol class="list-group list-group-flush list-group-numbered">
+        {% for s in steps %}
+        <li class="list-group-item{% if s.current %} list-group-item-primary{% elif s.done %} text-body-secondary{% endif %}">
+          <div class="d-flex justify-content-between align-items-center gap-2">
+            <div>
+              <strong>{{ s.title }}</strong>
+              {% if s.done %}<span class="badge bg-success ms-1">&#10003;</span>{% endif %}
+              {% if s.running %}<span class="badge bg-info ms-1">en curso&hellip;</span>{% endif %}
+              <div class="small text-muted">{{ s.hint }}</div>
+            </div>
+            {% if s.forms %}
+            <div class="d-flex flex-column gap-1 flex-shrink-0">
+              {% for f in s.forms %}
+              <form method="post" action="{{ f.url }}"
+                    {% if f.confirm %}onsubmit="return confirm('{{ f.confirm }}')"{% endif %}>
+                {% csrf_token %}
+                <button class="btn btn-sm {{ f.cls }}" type="submit">{{ f.label }}</button>
+              </form>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+    </div>
+
     <div class="card shadow-sm mb-3">
       <div class="card-header">Información</div>
       <ul class="list-group list-group-flush">
