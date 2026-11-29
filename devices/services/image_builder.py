@@ -109,3 +109,141 @@ def build_adb_bootimg(src_path, dst_path, extra_files: dict = None,
         extra_files=extras,
         header_version=info.header_version,
     )
+
+
+_PRODUCT_KEYS = ('device', 'manufacturer', 'brand', 'model', 'name')
+
+_ANDROID_API = {'10': 29, '11': 30, '12': 31, '12.1': 32, '13': 33,
+                '14': 34, '15': 35, '16': 36}
+
+
+def _api_from_fingerprint(fingerprint: str) -> int:
+    """Estima el API level a partir de 'brand/product/device:VERSION/...'."""
+    try:
+        version = fingerprint.split(':')[1].split('/')[0]
+        return _ANDROID_API.get(version.split('.')[0], 0)
+    except (IndexError, AttributeError):
+        return 0
+
+
+def _synth_propdefault(entries: list) -> bytes:
+    """Sintetiza un prop.default para twrpdtgen a partir de las props que
+    ya existen en la ramdisk (p. ej. system/etc/ramdisk/build.prop)."""
+    props = {}
+    for entry in entries:
+        if not entry.name.endswith('.prop'):
+            continue
+        for line in entry.data.decode(errors='replace').splitlines():
+            line = line.strip()
+            if line and not line.startswith('#') and '=' in line:
+                key, _, value = line.partition('=')
+                props.setdefault(key.strip(), value.strip())
+
+    synth = {}
+    for key in _PRODUCT_KEYS:
+        root = f'ro.product.{key}'
+        if root not in props:
+            for prop, value in props.items():
+                if (prop.startswith('ro.product.')
+                        and prop.endswith(f'.{key}')):
+                    synth[root] = value
+                    break
+    if 'ro.product.board' not in props and synth.get('ro.product.device'):
+        synth['ro.product.board'] = synth['ro.product.device']
+
+    fingerprint = None
+    if 'ro.system.build.fingerprint' not in props:
+        fingerprint = next(
+            (v for k, v in props.items() if k.endswith('build.fingerprint')),
+            None)
+        if fingerprint:
+            synth['ro.system.build.fingerprint'] = fingerprint
+        elif not any(k.endswith('build.description') for k in props):
+            device = synth.get('ro.product.device', 'unknown')
+            synth['ro.system.build.description'] = \
+                f'{device}-user build (synthesized from boot.img)'
+
+    if 'ro.product.first_api_level' not in props:
+        api = _api_from_fingerprint(
+            fingerprint or next(
+                (v for k, v in props.items()
+                 if k.endswith('build.fingerprint')), ''))
+        if api:
+            synth['ro.product.first_api_level'] = str(api)
+
+    if not any(k.endswith('version.security_patch') for k in props):
+        patch = ''
+        utc = next((v for k, v in props.items()
+                    if k.endswith('build.date.utc')), None)
+        if utc and utc.isdigit():
+            from datetime import datetime, timezone
+            patch = datetime.fromtimestamp(
+                int(utc), tz=timezone.utc).strftime('%Y-%m-05')
+        synth['ro.build.version.security_patch'] = patch or '1970-01-05'
+
+    if not any(k.endswith('product.cpu.abilist') for k in props):
+        init = next((e for e in entries if e.name in ('init', 'sbin/init')),
+                    None)
+        is64 = init is not None and len(init.data) > 4 and init.data[4] == 2
+        synth['ro.system.product.cpu.abilist'] = (
+            'arm64-v8a,armeabi-v7a,armeabi' if is64
+            else 'armeabi-v7a,armeabi')
+
+    return ''.join(f'{k}={v}\n' for k, v in synth.items()).encode()
+
+
+def build_dtgen_bootimg(src_path, dst_path) -> BuildResult:
+    """Copia de boot.img con un prop.default extra en la raíz de la ramdisk
+    (ruta que twrpdtgen busca) sintetizado desde las props existentes.
+    No modifica ningún archivo original de la ramdisk."""
+    data = open(src_path, 'rb').read()
+    info = parse_bootimg(data)
+    if not info.has_addresses:
+        raise ValueError(
+            f'boot.img header v{info.header_version} (GKI): repack de ramdisk '
+            'no soportado todavía')
+
+    parts = split_bootimg(data, info)
+    cpio_raw, fmt = decompress_ramdisk(parts['ramdisk'])
+    entries = extract_newc(cpio_raw)
+
+    propdefault = _synth_propdefault(entries)
+    extras = []
+    if propdefault:
+        add_file(entries, 'prop.default', propdefault, mode=0o100644)
+        extras.append('prop.default')
+
+    has_fstab = any(e.name.endswith('recovery.fstab') for e in entries)
+    fstab = next((e for e in entries
+                  if e.name.startswith('fstab') and '/' not in e.name), None)
+    if not has_fstab and fstab is not None:
+        add_file(entries, 'system/etc/recovery.fstab', fstab.data,
+                 mode=0o100644)
+        extras.append('system/etc/recovery.fstab')
+
+    new_ramdisk = compress_ramdisk(create_newc(entries), fmt)
+
+    header = bytearray(parts['header_page'])
+    struct.pack_into('<I', header, _OFF_RAMDISK_SIZE, len(new_ramdisk))
+    image_id = _mkbootimg_id([parts['kernel'], new_ramdisk, parts['tail']])
+    header[_OFF_ID:_OFF_ID + len(image_id)] = image_id
+
+    out = (bytes(header) + parts['kernel']
+           + b'\x00' * (_align(info.kernel_size, info.page_size)
+                        - info.kernel_size)
+           + new_ramdisk
+           + b'\x00' * (_align(len(new_ramdisk), info.page_size)
+                        - len(new_ramdisk))
+           + parts['tail'])
+    with open(dst_path, 'wb') as fh:
+        fh.write(out)
+
+    return BuildResult(
+        output_path=str(dst_path),
+        kernel_size=info.kernel_size,
+        ramdisk_size_new=len(new_ramdisk),
+        ramdisk_format=fmt,
+        props_patched=[],
+        extra_files=extras,
+        header_version=info.header_version,
+    )

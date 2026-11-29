@@ -5,6 +5,7 @@ Genera en settings.PACKAGES_DIR/<pkg_id>/:
     partitions.json, device_info.json, offsets.json, device_tree/,
     report.md y <serial>_<id>.zip
 """
+import sys
 import json
 import threading
 import zipfile
@@ -445,13 +446,30 @@ def _analyze_boot(ctx):
         _log(pkg, f'[ANALYSIS] Error: {exc}')
         return
 
-    if command_exists(settings.TWRPDTGEN_BIN):
+    import importlib.util
+    module_ok = importlib.util.find_spec('twrpdtgen') is not None
+    if module_ok or command_exists(settings.TWRPDTGEN_BIN):
         dt_dir = workdir / 'device_tree'
         _log(pkg, '[ANALYSIS] Generando device tree con twrpdtgen...')
+        cmd = ([sys.executable, '-m', 'twrpdtgen'] if module_ok
+               else [settings.TWRPDTGEN_BIN])
+        dtgen_src = boot
+        try:
+            from .image_builder import build_dtgen_bootimg
+            tmp = workdir / 'boot_dtgen_tmp.img'
+            build_dtgen_bootimg(boot, tmp)
+            dtgen_src = tmp
+            _log(pkg, '[ANALYSIS] prop.default/recovery.fstab '
+                     'sintetizados para twrpdtgen')
+        except Exception as exc:
+            _log(pkg, f'[ANALYSIS] No se pudo sintetizar imagen para '
+                      f'twrpdtgen ({exc}); se usa boot.img tal cual')
         res = run_command(
-            [settings.TWRPDTGEN_BIN, str(boot), '--output', str(dt_dir)],
+            cmd + [str(dtgen_src), '--output', str(dt_dir)],
             timeout=settings.CMD_TIMEOUT_LONG,
         )
+        if dtgen_src != boot:
+            dtgen_src.unlink(missing_ok=True)
         ok = res.ok and dt_dir.exists() and any(dt_dir.iterdir())
         ctx['steps'].append({'step': 'twrpdtgen', 'ok': ok})
         _log(pkg, f'twrpdtgen rc={res.returncode}')
