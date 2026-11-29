@@ -116,12 +116,15 @@ def _collect_brom(ctx):
         )
 
     from .detection import mtk_brom_present
-    _log(pkg, '[MTK] Comprobando dispositivo BROM/Preloader en el bus USB...')
-    if not mtk_brom_present():
-        raise RuntimeError(
-            'No hay ningún dispositivo MediaTek en BROM/Preloader en el bus USB. '
-            'Apaga el móvil, mantén Vol+ y conecta el USB.'
-        )
+    if mtk_brom_present():
+        _log(pkg, '[MTK] Dispositivo BROM/Preloader detectado en el bus USB')
+    else:
+        # mtkclient espera al dispositivo: el handshake funciona mejor
+        # conectando el móvil DESPUÉS de lanzar el comando.
+        _log(pkg, '[MTK] Aún no hay dispositivo en el bus. '
+                 '>> CONECTA AHORA el móvil APAGADO (mantén Vol+/Vol- al '
+                 'enchufar el USB): mtkclient esperará y hará handshake '
+                 'en el momento de la conexión <<')
     ctx['steps'].append({'step': 'usb brom check', 'ok': True})
 
     _log(pkg, '[MTK] Leyendo tabla de particiones (printgpt)...')
@@ -133,7 +136,19 @@ def _collect_brom(ctx):
     ctx['steps'].append({'step': 'mtk printgpt', 'ok': bool(ctx['partitions'])})
     _log(pkg, f"GPT parseada: {len(ctx['partitions'])} particiones")
     if not ctx['partitions']:
-        ctx['warnings'].append('printgpt no devolvió particiones parseables (ver gpt_raw.txt)')
+        if 'disconnect' in gpt_raw.lower() or 'handshake failed' \
+                in gpt_raw.lower():
+            ctx['warnings'].append(
+                'El handshake con el dispositivo falló: conecta el móvil '
+                'APAGADO *después* de lanzar la recolección (mtkclient '
+                'espera al dispositivo y sincroniza al enchufarlo)')
+        else:
+            ctx['warnings'].append(
+                'printgpt no devolvió particiones parseables (ver gpt_raw.txt)')
+        _log(pkg, '[MTK] Sin GPT no se extraen particiones; '
+                  'cada comando re-haría el handshake')
+        _analyze_boot(ctx)
+        return
 
     for part in ('boot', 'vendor_boot'):
         if part == 'vendor_boot' and not any(

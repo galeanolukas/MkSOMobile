@@ -78,12 +78,19 @@ plataforma (un MediaTek en fastboot sigue el flujo fastboot):
 
 1. Instala mtkclient: `git clone https://github.com/bkerler/mtkclient.git`
    y `pip install -e mtkclient` dentro del venv (o `MTKCLIENT_DIR=./mtkclient ./setup.sh`).
-2. Apaga el móvil completamente.
-3. Mantén **Vol+** (en algunos Vol- o ambos) y conecta el USB al PC.
-4. `mtk identify` debería detectarlo en unos segundos. Si no:
-   - comprueba permisos USB (reglas udev o ejecuta con sudo),
-   - algunos kernels/blob DKMS pueden interferir (qcserial/cdc-acm).
-5. El proyecto usa `tools/mtk` como wrapper (ver siguiente nota).
+2. Instala las reglas udev y detén ModemManager:
+   `sudo cp mtkclient/Setup/Linux/*.rules /etc/udev/rules.d/ &&
+    sudo udevadm control --reload-rules && sudo udevadm trigger &&
+    sudo systemctl stop ModemManager`
+3. **Importante — orden de conexión**: mtkclient funciona mejor si lanzas
+   la recolección ANTES de enchufar el móvil. Haz clic en *Recolectar
+   información*, y cuando el log diga que está esperando:
+   - móvil completamente **apagado**,
+   - mantén **Vol+ y Vol-** y enchufa el USB,
+   - mtkclient hará el handshake en el momento de la conexión.
+   Si enchufas el móvil antes de lanzar, la ventana del preloader puede
+   expirar y verás `Handshake failed, retrying...` en el log.
+4. El proyecto usa `tools/mtk` como wrapper (ver siguiente nota).
 
 > Nota: el script `mtk` que instala pip puede estar roto en mtkclient 2.1.x
 > (apunta a `mtkclient.mtk:main`, que no existe). El proyecto llama a
