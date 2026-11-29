@@ -26,4 +26,9 @@ class DevicePackage(models.Model):
 
     def append_log(self, line: str) -> None:
         self.log = (self.log or '') + line.rstrip('\n') + '\n'
-        self.save(update_fields=['log'])
+        try:
+            self.save(update_fields=['log'])
+        except Exception:
+            # El paquete pudo ser eliminado a mitad de la recolección
+            # (borrado del dispositivo con job en curso).
+            pass

@@ -104,9 +104,18 @@ def _delete_device(device: Device) -> int:
     return removed
 
 
+def _has_active_job(device: Device) -> bool:
+    return any(collector.is_job_active(p.pk)
+               for p in device.packages.all())
+
+
 @require_POST
 def device_delete(request, pk):
     device = get_object_or_404(Device, pk=pk)
+    if _has_active_job(device):
+        messages.error(request, 'No se puede eliminar: hay una recolección '
+                                'en curso para este dispositivo')
+        return redirect('devices:list')
     serial = device.serial
     _delete_device(device)
     messages.info(request, f'Dispositivo {serial} eliminado junto con sus paquetes')
@@ -117,11 +126,17 @@ def device_delete(request, pk):
 def devices_purge_offline(request):
     """Elimina todos los dispositivos en estado offline."""
     offline = list(Device.objects.filter(state='offline'))
-    count = 0
+    count = skipped = 0
     for device in offline:
+        if _has_active_job(device):
+            skipped += 1
+            continue
         _delete_device(device)
         count += 1
-    messages.info(request, f'{count} dispositivo(s) offline eliminado(s)')
+    msg = f'{count} dispositivo(s) offline eliminado(s)'
+    if skipped:
+        msg += f' ({skipped} omitido(s) con recolección en curso)'
+    messages.info(request, msg)
     return redirect('devices:list')
 
 
