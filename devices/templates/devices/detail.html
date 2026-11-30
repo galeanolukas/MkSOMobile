@@ -112,6 +112,54 @@
       {% endif %}
     </div>
 
+    {% if device.state == 'adb' %}
+    <div class="card shadow-sm mb-3">
+      <div class="card-header">Linux chroot</div>
+      <div class="card-body">
+        {% if device.extra.linux.deployed %}
+        <p class="small text-muted mb-2">
+          Alpine ARM64 en <code>{{ device.extra.linux.path }}</code><br>
+          <code>{{ device.extra.linux.uname }}</code>
+        </p>
+        <form method="post"
+              action="{% url 'devices:linux_exec' device.pk %}"
+              class="d-flex gap-2 mb-2">
+          {% csrf_token %}
+          <input type="text" name="cmd" class="form-control form-control-sm"
+                 placeholder="comando dentro del chroot, p.ej. apk add python3"
+                 required>
+          <button class="btn btn-sm btn-dark flex-shrink-0" type="submit">
+            Ejecutar
+          </button>
+        </form>
+        <form method="post"
+              action="{% url 'devices:deploy_linux' device.pk %}">
+          {% csrf_token %}
+          <button class="btn btn-sm btn-outline-secondary" type="submit">
+            Re-desplegar
+          </button>
+        </form>
+        {% else %}
+        <p class="small text-muted">
+          Despliega un userspace Alpine ARM64 completo en
+          <code>/data/local/linux</code> (chroot sobre el kernel Android).
+          Requiere adb con uid=0 — arranca boot_adb/recovery_adb primero.
+        </p>
+        <form method="post"
+              action="{% url 'devices:deploy_linux' device.pk %}">
+          {% csrf_token %}
+          <button class="btn btn-sm btn-dark" type="submit">
+            Desplegar Linux (chroot)
+          </button>
+        </form>
+        {% endif %}
+      </div>
+      <div class="card-footer small text-muted">
+        Acceso manual: <code>adb shell chroot /data/local/linux /bin/sh</code>
+      </div>
+    </div>
+    {% endif %}
+
     <div class="card shadow-sm">
       <div class="card-header">Paquetes anteriores</div>
       <ul class="list-group list-group-flush">

@@ -374,13 +374,16 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, has_recimg,
     steps = [
         {
             'title': 'Recolectar información',
-            'hint': 'BROM: móvil apagado + Vol+/Vol- + USB al pulsar '
-                    'Recolectar. También funciona en fastboot o adb.',
+            'hint': '"Pipeline completo" recolecta y ya genera '
+                    'boot_adb/recovery_adb en un solo paso. BROM: móvil '
+                    'apagado + Vol+/Vol- + USB al pulsar.',
             'done': pkg_done and has_bootimg,
             'running': pkg_running,
             'forms': [] if (pkg_done and has_bootimg) or pkg_running else [
-                form('devices:collect', 'Recolectar información',
-                     'btn-success')],
+                form('devices:pipeline', 'Pipeline completo',
+                     'btn-success'),
+                form('devices:collect', 'Solo recolectar',
+                     'btn-outline-success')],
         },
         {
             'title': 'Generar imágenes custom',
@@ -448,13 +451,16 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, has_recimg,
             'title': 'Verificar adb y sondear (resultado final)',
             'hint': 'Tras flashear y reiniciar: `adb shell id` debe '
                     'mostrar uid=0; las sondas extraen la estructura '
-                    'del dispositivo para el port del SO.',
+                    'del dispositivo y "Desplegar Linux" instala un '
+                    'Alpine ARM64 en chroot para pruebas del port.',
             'done': False,
             'forms': [
                 form('devices:verify_adb', 'Comprobar root',
                      'btn-success'),
                 form('devices:run_probes', 'Ejecutar sondas',
                      'btn-outline-primary'),
+                form('devices:deploy_linux', 'Desplegar Linux',
+                     'btn-outline-dark'),
             ] if device.state == 'adb' else [],
         },
     ]
@@ -475,6 +481,77 @@ def collect(request, pk):
     pkg = DevicePackage.objects.create(device=device)
     collector.start_collection(pkg.pk)
     messages.info(request, f'Recolección iniciada (paquete #{pkg.pk})')
+    return redirect('devices:detail', pk=pk)
+
+
+@require_POST
+def pipeline(request, pk):
+    """Pipeline de un clic: recolección + generación de boot_adb y
+    recovery_adb + paquete final, en un solo trabajo."""
+    device = get_object_or_404(Device, pk=pk)
+    running = device.packages.filter(status__in=('pending', 'running')).first()
+    if running:
+        messages.warning(request, f'Ya hay un trabajo en curso (#{running.pk})')
+        return redirect('devices:detail', pk=pk)
+    pkg = DevicePackage.objects.create(device=device)
+    collector.start_pipeline(pkg.pk)
+    messages.info(request, f'Pipeline iniciado (paquete #{pkg.pk}): '
+                           'recolectar → generar imágenes → empaquetar')
+    return redirect('devices:detail', pk=pk)
+
+
+@require_POST
+def deploy_linux(request, pk):
+    """Despliega un userspace Alpine ARM64 en chroot (requiere adb root)."""
+    from .services import linux
+
+    device = get_object_or_404(Device, pk=pk)
+    if device.state != 'adb':
+        messages.error(request, 'El dispositivo debe estar en modo adb '
+                                'para desplegar Linux')
+        return redirect('devices:detail', pk=pk)
+
+    pkg = device.packages.first()
+
+    def log(line):
+        if pkg:
+            pkg.append_log(f'[LINUX] {line}')
+
+    try:
+        info = linux.deploy(device, log=log)
+        extra = dict(device.extra or {})
+        extra['linux'] = info
+        device.extra = extra
+        device.save(update_fields=['extra'])
+        log(f'Linux desplegado: {info["uname"]}')
+        messages.success(request,
+                         f'Alpine Linux desplegado en {info["path"]} — '
+                         f'{info["uname"]}')
+    except Exception as exc:
+        messages.error(request, f'Despliegue de Linux falló: {exc}')
+    return redirect('devices:detail', pk=pk)
+
+
+@require_POST
+def linux_exec(request, pk):
+    """Ejecuta un comando dentro del chroot Alpine del dispositivo."""
+    from .services import linux
+
+    device = get_object_or_404(Device, pk=pk)
+    cmd = (request.POST.get('cmd') or '').strip()
+    if not cmd:
+        messages.warning(request, 'Comando vacío')
+        return redirect('devices:detail', pk=pk)
+    if not (device.extra or {}).get('linux', {}).get('deployed'):
+        messages.warning(request, 'Linux no está desplegado en este '
+                                  'dispositivo')
+        return redirect('devices:detail', pk=pk)
+    res = linux.run_in_chroot(device, cmd)
+    out = (res.stdout or res.stderr or '').strip() or '(sin salida)'
+    if len(out) > 1000:
+        out = out[:1000] + '…'
+    (messages.info if res.ok else messages.error)(
+        request, f'$ {cmd}\n{out}')
     return redirect('devices:detail', pk=pk)
 
 

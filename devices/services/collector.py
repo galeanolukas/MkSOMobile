@@ -46,6 +46,27 @@ def _collect_safe(package_id: int):
             ACTIVE_JOBS.pop(package_id, None)
 
 
+def start_pipeline(package_id: int) -> threading.Thread:
+    """Pipeline de un clic: recolectar + generar boot_adb/recovery_adb +
+    paquete final, todo en un solo trabajo con log unificado."""
+    thread = threading.Thread(
+        target=_pipeline_safe, args=(package_id,), daemon=True,
+        name=f'pipeline-pkg-{package_id}',
+    )
+    with _ACTIVE_LOCK:
+        ACTIVE_JOBS[package_id] = thread
+    thread.start()
+    return thread
+
+
+def _pipeline_safe(package_id: int):
+    try:
+        _collect(package_id, pipeline=True)
+    finally:
+        with _ACTIVE_LOCK:
+            ACTIVE_JOBS.pop(package_id, None)
+
+
 def start_boot_import(package_id: int, data: bytes) -> threading.Thread:
     """Analiza un boot.img subido por el usuario como si se hubiera
     extraído del dispositivo (offsets, device tree, props)."""
@@ -107,6 +128,43 @@ def _import_boot(package_id: int, data: bytes):
             pass
 
 
+def _pipeline_images(ctx):
+    """Genera boot_adb.img y recovery_adb.img dentro del mismo trabajo
+    (pipeline de un clic), inyectando los binarios de workdir/tools/."""
+    from . import image_builder
+
+    pkg, workdir = ctx['pkg'], ctx['workdir']
+    boot = workdir / 'boot.img'
+    if not boot.exists():
+        _log(pkg, '[PIPELINE] sin boot.img: se omiten las imágenes custom')
+        return
+
+    tools = Path(settings.WORK_DIR) / 'tools'
+
+    def tool(name):
+        path = tools / name
+        return path.read_bytes() if path.exists() else None
+
+    specs = (
+        ('boot_adb.img', {'sbin/micropython': tool('micropython')}),
+        ('recovery_adb.img', {'sbin/busybox': tool('busybox'),
+                              'sbin/micropython': tool('micropython')}),
+    )
+    for out, extra in specs:
+        extra = {k: v for k, v in extra.items() if v}
+        try:
+            res = image_builder.build_adb_bootimg(
+                boot, workdir / out, extra_files=extra)
+            _log(pkg, f'[PIPELINE] {out} generado: ramdisk '
+                      f'{res.ramdisk_size_new}B ({res.ramdisk_format}), '
+                      f'extras: {", ".join(res.extra_files) or "ninguno"}')
+            ctx['steps'].append({'step': f'generar {out}', 'ok': True})
+        except Exception as exc:
+            _log(pkg, f'[PIPELINE] {out} falló: {exc}')
+            ctx['warnings'].append(f'{out}: {exc}')
+            ctx['steps'].append({'step': f'generar {out}', 'ok': False})
+
+
 def _log(pkg, line: str):
     stamp = datetime.now(timezone.utc).strftime('%H:%M:%S')
     pkg.append_log(f'[{stamp}] {line}')
@@ -117,7 +175,7 @@ def _set_status(pkg, status: str):
     pkg.save(update_fields=['status'])
 
 
-def _collect(package_id: int):
+def _collect(package_id: int, pipeline: bool = False):
     from packages.models import DevicePackage  # import local (apps listas)
 
     pkg = DevicePackage.objects.select_related('device').get(pk=package_id)
@@ -154,6 +212,8 @@ def _collect(package_id: int):
                 f"Estado '{device.state}' no soportado: conecta el dispositivo "
                 "en fastboot, adb o BROM y vuelve a escanear."
             )
+        if pipeline:
+            _pipeline_images(ctx)
         _finish(ctx)
     except Exception as exc:  # no dejar el paquete colgado en running
         _log(pkg, f'ERROR inesperado: {exc}')
