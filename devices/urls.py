@@ -25,6 +25,8 @@ urlpatterns = [
          name='build_image'),
     path('api/devices/<int:pk>/pipeline/', views.pipeline,
          name='pipeline'),
+    path('api/devices/<int:pk>/import-recovery/', views.import_recovery,
+         name='import_recovery'),
     path('api/devices/<int:pk>/linux/deploy/', views.deploy_linux,
          name='deploy_linux'),
     path('api/devices/<int:pk>/linux/exec/', views.linux_exec,

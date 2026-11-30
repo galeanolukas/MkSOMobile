@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from .bootimg import BOOT_MAGIC_SIZE, parse_bootimg
 from .ramdisk import (ADB_PROPS, add_file, compress_ramdisk,
                       decompress_ramdisk, extract_newc, create_newc,
-                      patch_props)
+                      patch_initrc, patch_props)
 
 
 def _align(n: int, page: int) -> int:
@@ -76,6 +76,8 @@ def build_adb_bootimg(src_path, dst_path, extra_files: dict = None,
     entries = extract_newc(cpio_raw)
 
     patched = patch_props(entries, props or ADB_PROPS)
+    if patch_initrc(entries):
+        patched.append('init.rc (SAR)')
     extras = []
     for name, blob in (extra_files or {}).items():
         add_file(entries, name, blob)
@@ -150,6 +152,19 @@ def read_ramdisk_props(src_path) -> dict:
     parts = split_bootimg(data, info)
     cpio_raw, _ = decompress_ramdisk(parts['ramdisk'])
     return _collect_props(extract_newc(cpio_raw))
+
+
+def is_system_as_root(src_path) -> bool:
+    """True si el dispositivo es system-as-root (system.img se monta como
+    raíz): en ese caso el prop.default e init.rc de la ramdisk NO se
+    aplican en el arranque final, así que el parcheo de props no da
+    adb-root — la vía es una imagen de recovery externa o Magisk."""
+    try:
+        props = read_ramdisk_props(src_path)
+    except Exception:
+        return False
+    return (props.get('ro.build.system_root_image') == 'true' or
+            props.get('ro.build.ab_update') == 'true')
 
 
 def _synth_propdefault(entries: list) -> bytes:

@@ -119,6 +119,52 @@ def import_image(request, pk):
 
 
 @require_POST
+def import_recovery(request, pk):
+    """Importa una imagen de recovery externa (TWRP u otra, en formato
+    boot.img) y la guarda como recovery_adb.img del último paquete —
+    queda disponible para 'Live: recovery_adb' sin repaquetarla."""
+    from .services.bootimg import parse_bootimg
+
+    device = get_object_or_404(Device, pk=pk)
+    upload = request.FILES.get('image')
+    if not upload:
+        messages.error(request, 'No se recibió ningún archivo')
+        return redirect('devices:detail', pk=pk)
+    data = upload.read()
+    if len(data) < 2048 or data[:8] != b'ANDROID!':
+        messages.error(request, 'El archivo no parece una imagen válida '
+                                '(falta el magic ANDROID!)')
+        return redirect('devices:detail', pk=pk)
+
+    pkg = device.packages.filter(status='done').first()
+    if not pkg:
+        pkg = DevicePackage.objects.create(
+            device=device, status=DevicePackage.Status.DONE)
+    workdir = Path(settings.PACKAGES_DIR) / f'pkg_{pkg.pk}'
+    workdir.mkdir(parents=True, exist_ok=True)
+    out = workdir / 'recovery_adb.img'
+    out.write_bytes(data)
+
+    try:
+        info = parse_bootimg(data)
+        desc = (f'header v{info.header_version}, kernel {info.kernel_size}B, '
+                f'ramdisk {info.ramdisk_size}B')
+    except Exception:
+        desc = 'cabecera no analizada'
+    pkg.append_log(
+        f'[RECOVERY] imagen importada como recovery_adb.img '
+        f'({upload.name}, {desc})')
+    pkg.append_log(
+        '[RECOVERY] Imagen externa: no parcheada — se arranca tal cual '
+        'con `fastboot boot` (entorno de pruebas con su propio init)')
+    _rewrite_package_zip(pkg, workdir)
+    messages.success(request, f'{upload.name} importada como recovery '
+                              f'del paquete #{pkg.pk} — úsala con '
+                              '"Live: recovery_adb" en fastboot')
+    return redirect('devices:detail', pk=pk)
+
+
+@require_POST
 def verify_adb(request, pk):
     """Ejecuta `adb shell id` para confirmar que adbd corre con root."""
     from .services.runner import run_command, command_exists
@@ -645,6 +691,12 @@ def build_adb_image(request, pk):
         pkg.append_log(
             '[IMG] AVISO: requiere bootloader desbloqueado y vbmeta con '
             'verity/verification desactivados para arrancar')
+        if image_builder.is_system_as_root(src):
+            pkg.append_log(
+                '[IMG] AVISO system-as-root: este dispositivo monta '
+                'system.img como raíz — las props parcheadas no se '
+                'aplican; para adb root usa una recovery externa (TWRP) '
+                'o un parche tipo Magisk')
         _rewrite_package_zip(pkg, workdir)
         messages.success(request, 'boot_adb.img generado e incluido en el '
                                   'paquete (botón Descargar paquete)')

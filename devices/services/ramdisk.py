@@ -182,6 +182,37 @@ def patch_props(entries: list, props: dict = None) -> list:
     return sorted(touched)
 
 
+# Bloque init.rc para adb-root en dispositivos system-as-root (A/B):
+# ahí el prop.default de la ramdisk NO se carga (las props vienen del
+# sistema), pero init.rc sí se parsea en first-stage. Los setprop en
+# early-init ganan a los defaults del sistema porque ro.* es set-once.
+INITRC_ADB_MARKER = '# mtkdk adb-root'
+INITRC_ADB_BLOCK = (
+    '\n' + INITRC_ADB_MARKER + '\n'
+    'on early-init\n'
+    '    setprop ro.secure 0\n'
+    '    setprop ro.adb.secure 0\n'
+    '    setprop ro.debuggable 1\n'
+    '    setprop persist.sys.usb.config adb\n'
+    '\n'
+    'on boot\n'
+    '    setprop service.adb.root 1\n'
+)
+
+
+def patch_initrc(entries: list) -> bool:
+    """Añade el bloque adb-root a init.rc de la ramdisk (necesario en
+    dispositivos system-as-root, donde prop.default no se aplica)."""
+    for entry in entries:
+        if entry.name != 'init.rc':
+            continue
+        text = entry.data.decode('utf-8', errors='replace')
+        if INITRC_ADB_MARKER not in text:
+            entry.data = (text + INITRC_ADB_BLOCK).encode()
+        return True
+    return False
+
+
 def add_file(entries: list, name: str, data: bytes, mode: int = 0o100755):
     """Añade (o reemplaza) un archivo en la ramdisk."""
     for entry in entries:

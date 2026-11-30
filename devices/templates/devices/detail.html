@@ -49,20 +49,32 @@
         </li>
         {% endfor %}
       </ol>
-      {% if not has_bootimg %}
       <div class="card-footer">
+        {% if not has_bootimg %}
         <form method="post" action="{% url 'devices:import_image' device.pk %}"
-              enctype="multipart/form-data" class="d-flex gap-2 align-items-center">
+              enctype="multipart/form-data" class="d-flex gap-2 align-items-center mb-2">
           {% csrf_token %}
           <input type="file" name="image" accept=".img" required
                  class="form-control form-control-sm">
           <button class="btn btn-sm btn-outline-primary flex-shrink-0"
                   type="submit">Importar boot.img</button>
         </form>
-        <div class="small text-muted mt-1">¿Sin acceso al boot.img?
+        <div class="small text-muted mb-2">¿Sin acceso al boot.img?
         Súbelo desde la imagen de fábrica/OTA del dispositivo.</div>
+        {% endif %}
+        <form method="post"
+              action="{% url 'devices:import_recovery' device.pk %}"
+              enctype="multipart/form-data" class="d-flex gap-2 align-items-center">
+          {% csrf_token %}
+          <input type="file" name="image" accept=".img" required
+                 class="form-control form-control-sm">
+          <button class="btn btn-sm btn-outline-primary flex-shrink-0"
+                  type="submit">Importar recovery</button>
+        </form>
+        <div class="small text-muted mt-1">Imagen de recovery externa
+        (TWRP u otra, formato boot.img): se guarda como
+        recovery_adb.img y se arranca con "Live: recovery_adb".</div>
       </div>
-      {% endif %}
     </div>
 
     <div class="card shadow-sm mb-3">
