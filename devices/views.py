@@ -319,8 +319,10 @@ def device_detail(request, pk):
     latest = device.packages.first()
     boot_pkg, _ = _artifact_source(device, 'boot.img')
     adb_pkg, _ = _artifact_source(device, 'boot_adb.img')
+    rec_pkg, _ = _artifact_source(device, 'recovery_adb.img')
     has_bootimg = boot_pkg is not None
     has_adbimg = adb_pkg is not None
+    has_recimg = rec_pkg is not None
     flashable = []
     source_pkgs = {}
     for key, (fname, part) in FLASHABLE.items():
@@ -350,11 +352,12 @@ def device_detail(request, pk):
         'artifact_source': external[0] if external else None,
         'sibling': sibling,
         'steps': _build_steps(device, latest, has_bootimg, has_adbimg,
-                              flashable),
+                              has_recimg, flashable),
     })
 
 
-def _build_steps(device, latest, has_bootimg, has_adbimg, flashable):
+def _build_steps(device, latest, has_bootimg, has_adbimg, has_recimg,
+                 flashable):
     """Wizard del flujo: cada paso lleva su estado y sus acciones."""
     pkg_done = bool(latest and latest.status == 'done')
     pkg_running = bool(latest and latest.status in ('pending', 'running'))
@@ -401,13 +404,19 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, flashable):
         },
         {
             'title': 'Probar arranque live (opcional)',
-            'hint': 'Arranca boot_adb.img en RAM, sin escribir. '
-                    'Ideal para validar antes de flashear.',
+            'hint': 'Arranca la imagen en RAM (`fastboot boot`), sin '
+                    'escribir. Ideal para validar antes de flashear; '
+                    'en A/B es la vía para probar el recovery.',
             'done': False,
-            'forms': [
-                form('devices:boot_live', 'Arranque live', 'btn-danger',
-                     '¿Arrancar boot_adb.img en RAM (sin flashear)?')
-            ] if fastboot and has_adbimg else [],
+            'forms': ([
+                form('devices:boot_live', 'Live: boot_adb', 'btn-danger',
+                     '¿Arrancar boot_adb.img en RAM (sin flashear)?'),
+            ] if fastboot and has_adbimg else []) + ([
+                form('devices:boot_live_img', 'Live: recovery_adb',
+                     'btn-outline-danger',
+                     '¿Arrancar recovery_adb.img en RAM (sin flashear)?',
+                     args=[device.pk, 'recovery_adb']),
+            ] if fastboot and has_recimg else []),
         },
         {
             'title': 'Flashear vbmeta parcheado',
@@ -678,9 +687,16 @@ def flash_fastboot(request, pk, artifact):
     return redirect('devices:detail', pk=pk)
 
 
+# Imágenes arrancables en RAM con `fastboot boot` (no se escribe nada).
+BOOTABLE = {
+    'boot_adb': 'boot_adb.img',
+    'recovery_adb': 'recovery_adb.img',
+}
+
+
 @require_POST
-def boot_live(request, pk):
-    """Arranca boot_adb.img en RAM vía `fastboot boot` (sin flashear)."""
+def boot_live(request, pk, img_key='boot_adb'):
+    """Arranca una imagen en RAM vía `fastboot boot` (sin flashear)."""
     from .services.runner import run_command, command_exists
 
     device = get_object_or_404(Device, pk=pk)
@@ -688,10 +704,14 @@ def boot_live(request, pk):
         messages.error(request, 'El dispositivo debe estar en modo fastboot '
                                 'para arranque live')
         return redirect('devices:detail', pk=pk)
-    pkg, img = _artifact_source(device, 'boot_adb.img')
+    filename = BOOTABLE.get(img_key)
+    if not filename:
+        messages.error(request, 'Imagen no arrancable')
+        return redirect('devices:detail', pk=pk)
+    pkg, img = _artifact_source(device, filename)
     if not img:
-        messages.warning(request, 'No hay boot_adb.img: genera primero la '
-                                  'imagen ADB desde un paquete con boot.img')
+        messages.warning(request, f'No hay {filename}: genera primero la '
+                                  'imagen desde un paquete con boot.img')
         return redirect('devices:detail', pk=pk)
     if not command_exists(settings.FASTBOOT_BIN):
         messages.error(request, 'fastboot no está instalado')
