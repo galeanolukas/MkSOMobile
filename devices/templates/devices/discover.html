@@ -1,0 +1,149 @@
+{% extends 'base.html' %}
+{% block title %}Descubrimiento #{{ session.pk }} — MTK Device Kit{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="h3 mb-0">Descubrimiento #{{ session.pk }}</h1>
+  <a class="btn btn-sm btn-outline-secondary"
+     href="{% url 'devices:discover' %}">Volver a sesiones</a>
+</div>
+
+<div class="row" id="steps" data-session="{{ session.pk }}">
+
+  <div class="col-lg-4 mb-3">
+    <div class="card shadow-sm h-100" id="card1">
+      <div class="card-header d-flex justify-content-between">
+        <span>1. Conexión física</span>
+        <span class="badge bg-secondary step-status">pendiente</span>
+      </div>
+      <div class="card-body">
+        <p class="small text-muted">Ejecuta <code>lsusb</code> y filtra
+        VID/PID de fabricantes Android.</p>
+        <div class="step-result small"></div>
+      </div>
+      <div class="card-footer">
+        <button class="btn btn-sm btn-primary step-btn" data-step="1">
+          Ejecutar paso 1
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4 mb-3">
+    <div class="card shadow-sm h-100" id="card2">
+      <div class="card-header d-flex justify-content-between">
+        <span>2. Modo de conexión</span>
+        <span class="badge bg-secondary step-status">pendiente</span>
+      </div>
+      <div class="card-body">
+        <p class="small text-muted">Ejecuta <code>adb devices</code> y
+        <code>fastboot devices</code> para determinar el modo.</p>
+        <div class="step-result small"></div>
+      </div>
+      <div class="card-footer">
+        <button class="btn btn-sm btn-primary step-btn" data-step="2"
+                {% if session.step_done < 1 %}disabled{% endif %}>Ejecutar paso 2</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4 mb-3">
+    <div class="card shadow-sm h-100" id="card3">
+      <div class="card-header d-flex justify-content-between">
+        <span>3. Dispositivo y SoC</span>
+        <span class="badge bg-secondary step-status">pendiente</span>
+      </div>
+      <div class="card-body">
+        <p class="small text-muted">Extrae propiedades (<code>getprop</code> /
+        <code>getvar</code> / <code>mtk printgpt</code>) y detecta el SoC.</p>
+        <div class="step-result small"></div>
+      </div>
+      <div class="card-footer">
+        <button class="btn btn-sm btn-primary step-btn" data-step="3"
+                {% if session.step_done < 2 %}disabled{% endif %}>Ejecutar paso 3</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="alert alert-info small mt-2" id="discovery-next" style="display:none">
+  Con la identificación hecha puedes ir a
+  <a href="{% url 'devices:list' %}">Dispositivos</a> para el flujo de
+  recolección/flasheo completo.
+</div>
+
+<script>
+const sessionPk = document.getElementById('steps').dataset.session;
+const csrf = document.cookie.match(/csrftoken=([^;]+)/)[1];
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function render1(card, r) {
+  if (!r.ok) return `<div class="alert alert-danger py-2 mb-0">${esc(r.error)}</div>`;
+  if (!r.found) return `<div class="alert alert-warning py-2 mb-0">${esc(r.message)}</div>`;
+  return r.devices.map(d =>
+    `<div class="alert alert-success py-1 mb-1">
+       <strong>${esc(d.vid)}:${esc(d.pid)}</strong> ${esc(d.vendor_hint)}<br>
+       <span class="text-muted">${esc(d.name)} — sugiere ${esc(d.mode_hint)}</span>
+     </div>`).join('');
+}
+
+function render2(card, r) {
+  if (!r.ok) return `<div class="alert alert-danger py-2 mb-0">${esc(r.error)}</div>`;
+  const labels = {adb:'ADB', adb_unauthorized:'ADB sin autorizar',
+                  fastboot:'Fastboot', brom:'BROM/Preloader', unknown:'—'};
+  let html = `<div class="alert alert-info py-2 mb-1">
+    Modo: <strong>${esc(labels[r.mode] || r.mode)}</strong></div>`;
+  if (r.message) html += `<p class="mb-1">${esc(r.message)}</p>`;
+  if (r.instructions) html +=
+    `<div class="alert alert-warning py-2 mb-0">${esc(r.instructions)}</div>`;
+  return html;
+}
+
+function render3(card, r) {
+  if (!r.ok) return `<div class="alert alert-danger py-2 mb-0">${esc(r.error)}</div>`;
+  let html = `<div class="alert alert-success py-2 mb-2">
+    SoC: <strong>${esc(r.soc_platform || '?')}</strong> — ${esc(r.message || '')}</div>`;
+  const props = r.props || {};
+  html += '<pre class="small bg-light border rounded p-2 mb-0" ' +
+          'style="max-height:220px;overflow:auto">' +
+          Object.entries(props).map(([k,v]) =>
+            `${esc(k)} = ${esc(v)}`).join('\n') + '</pre>';
+  return html;
+}
+
+async function runStep(n) {
+  const card = document.getElementById('card' + n);
+  const btn = card.querySelector('.step-btn');
+  const status = card.querySelector('.step-status');
+  const out = card.querySelector('.step-result');
+  btn.disabled = true;
+  status.textContent = 'ejecutando';
+  status.className = 'badge bg-warning text-dark step-status';
+  const res = await fetch(`/api/discovery/${sessionPk}/step/${n}/`, {
+    method: 'POST',
+    headers: {'X-CSRFToken': csrf},
+  });
+  const data = await res.json();
+  const render = [render1, render2, render3][n - 1];
+  out.innerHTML = render(card, data);
+  const success = data.ok && (n !== 1 || data.found) &&
+                  (n !== 2 || ['adb','adb_unauthorized','fastboot','brom']
+                              .includes(data.mode));
+  status.textContent = success ? 'ok' : 'reintentable';
+  status.className = 'badge step-status ' + (success ? 'bg-success'
+                                                     : 'bg-warning text-dark');
+  btn.disabled = false;
+  btn.textContent = 'Re-ejecutar paso ' + n;
+  if (success && n < 3)
+    document.querySelector(`#card${n + 1} .step-btn`).disabled = false;
+  if (n === 3 && data.ok)
+    document.getElementById('discovery-next').style.display = 'block';
+}
+
+document.querySelectorAll('.step-btn').forEach(b =>
+  b.addEventListener('click', () => runStep(b.dataset.step)));
+</script>
+{% endblock %}

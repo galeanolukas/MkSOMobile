@@ -12,8 +12,9 @@ from django.urls import reverse
 
 from packages.models import DevicePackage
 
-from .models import Device
+from .models import Device, DiscoverySession
 from .services import collector, detection
+from .services import discovery
 
 
 def _sweep_stale_packages():
@@ -515,6 +516,111 @@ def _build_steps(device, latest, has_bootimg, has_adbimg, has_recimg,
             step['current'] = True
             break
     return steps
+
+
+# ------------------------------------------------------------- Discovery
+
+
+def discover(request):
+    """Portada del descubrimiento guiado: crea una sesión nueva o muestra
+    la última con sus resultados."""
+    if request.method == 'POST':
+        session = DiscoverySession.objects.create()
+        return redirect('devices:discover_detail', pk=session.pk)
+    sessions = DiscoverySession.objects.select_related('device')[:15]
+    return render(request, 'devices/discover_index.html', {
+        'sessions': sessions,
+    })
+
+
+def discover_detail(request, pk):
+    session = get_object_or_404(DiscoverySession, pk=pk)
+    return render(request, 'devices/discover.html', {
+        'session': session,
+    })
+
+
+@require_POST
+def discovery_step(request, pk, step):
+    """Ejecuta el paso `step` (1-3) de una DiscoverySession y devuelve el
+    resultado en JSON. Idempotente y de solo lectura."""
+    session = get_object_or_404(DiscoverySession, pk=pk)
+    step = int(step)
+
+    if step == 1:
+        result = discovery.step1_lsusb()
+        session.usb_devices = result.get('devices', [])
+        if result['ok'] and result.get('found'):
+            session.step_done = max(session.step_done, 1)
+        session.save(update_fields=['usb_devices', 'step_done'])
+        return JsonResponse(result)
+
+    if step == 2:
+        if session.step_done < 1:
+            return JsonResponse(
+                {'ok': False,
+                 'error': 'Ejecuta primero el paso 1 (lsusb) con éxito'},
+                status=400)
+        result = discovery.step2_mode(session.usb_devices)
+        session.mode = result.get('mode', 'unknown')
+        session.mode_detail = {
+            'adb': result.get('adb', []),
+            'fastboot': result.get('fastboot', []),
+            'message': result.get('message', ''),
+        }
+        if session.mode in ('adb', 'adb_unauthorized', 'fastboot', 'brom'):
+            session.step_done = max(session.step_done, 2)
+        session.save(update_fields=['mode', 'mode_detail', 'step_done'])
+        return JsonResponse(result)
+
+    if step == 3:
+        if session.step_done < 2:
+            return JsonResponse(
+                {'ok': False,
+                 'error': 'Ejecuta primero el paso 2 (modo) con éxito'},
+                status=400)
+        serial = ''
+        for item in session.mode_detail.get('adb', []) + \
+                session.mode_detail.get('fastboot', []):
+            if item.get('status') in ('device', 'fastboot'):
+                serial = item['serial']
+                break
+        result = discovery.step3_info(session.mode, serial)
+        if result.get('ok'):
+            session.props = result.get('props', {})
+            session.soc_platform = result.get('soc_platform', '')
+            session.step_done = 3
+            session.device = _link_discovered_device(session, serial)
+            session.save(update_fields=['props', 'soc_platform',
+                                        'step_done', 'device'])
+        return JsonResponse(result)
+
+    return JsonResponse({'ok': False, 'error': f'paso {step} no existe'},
+                        status=404)
+
+
+def _link_discovered_device(session: DiscoverySession, serial: str):
+    """Crea/actualiza el Device asociado según las props obtenidas."""
+    if not serial:
+        return None
+    props = session.props or {}
+    model = props.get('ro.product.model') or props.get('product', '')
+    codename = (props.get('ro.product.device') or
+                props.get('product', ''))
+    platform = session.soc_platform if session.soc_platform in (
+        'mediatek', 'qualcomm') else 'unknown'
+    existing = Device.objects.filter(serial=serial).first()
+    device, _ = Device.objects.update_or_create(
+        serial=serial,
+        defaults={
+            'state': session.mode if session.mode in (
+                'adb', 'fastboot', 'brom') else 'unknown',
+            'platform': platform if platform != 'unknown' else (
+                existing.platform if existing else 'unknown'),
+            'model': model or (existing.model if existing else ''),
+            'codename': codename or (existing.codename if existing else ''),
+        })
+    return device
 
 
 @require_POST

@@ -36,6 +36,29 @@ Abre http://localhost:8000
 twrpdtgen), instala mtkclient si está clonado en `./mtkclient` (o en la ruta
 indicada por `MTKCLIENT_DIR`) y ejecuta las migraciones sobre SQLite.
 
+## Descubrimiento guiado (solo lectura)
+
+Antes de recolectar puedes usar el **descubrimiento paso a paso** en
+`/discover/` (enlace "Descubrir" en la barra). Ejecuta tres pasos
+secuenciales, cada uno idempotente y guardado en una `DiscoverySession`:
+
+1. **lsusb** — verifica la conexión física filtrando VID/PID de
+   fabricantes Android (`18d1` Google, `2717` Xiaomi, `0e8d` MediaTek,
+   `05c6` Qualcomm...).
+2. **adb + fastboot** — determina el modo: `adb`, `adb_unauthorized`
+   (depuración sin aceptar en el móvil), `fastboot`, `brom` (VID
+   MediaTek sin adb/fastboot → instrucciones para entrar en BROM).
+3. **Extracción** — según el modo: `getprop` de las claves clave (adb),
+   `fastboot getvar all` (fastboot) o `mtk printgpt` (BROM). La función
+   `detect_soc_platform()` deduce mediatek/qualcomm/samsung/unisoc de
+   las propiedades — nunca del modelo comercial.
+
+Cada paso se lanza con su botón, muestra el resultado en pantalla y se
+persiste en la BD (endpoint `POST /api/discovery/<id>/step/<n>/`). Solo
+se avanza si el paso anterior tuvo éxito. El paso 3 enlaza/crea el
+`Device` correspondiente, desde donde sigue el flujo de
+recolección/flasheo. **Nada de esto escribe en el dispositivo.**
+
 ## Uso
 
 1. Conecta el dispositivo por USB en uno de estos modos:

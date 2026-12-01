@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+{% block title %}Descubrimiento — MTK Device Kit{% endblock %}
+{% block content %}
+<h1 class="h3 mb-3">Descubrimiento guiado</h1>
+
+<div class="row">
+  <div class="col-md-7">
+    <div class="card shadow-sm mb-3">
+      <div class="card-body">
+        <p>Secuencia de descubrimiento en tres pasos, solo lectura:</p>
+        <ol class="mb-3">
+          <li><strong>lsusb</strong> — verificar la conexión física
+              (VID/PID de fabricantes Android)</li>
+          <li><strong>adb + fastboot</strong> — determinar el modo de
+              conexión</li>
+          <li><strong>Extracción</strong> — propiedades del dispositivo y
+              del procesador (SoC)</li>
+        </ol>
+        <form method="post">
+          {% csrf_token %}
+          <button class="btn btn-success" type="submit">
+            Iniciar descubrimiento
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-md-5">
+    <div class="card shadow-sm">
+      <div class="card-header">Sesiones anteriores</div>
+      <ul class="list-group list-group-flush">
+        {% for s in sessions %}
+        <li class="list-group-item d-flex justify-content-between">
+          <span>
+            #{{ s.pk }} — {{ s.get_mode_display }}
+            {% if s.soc_platform %}· {{ s.soc_platform }}{% endif %}
+            {% if s.device %}· <a href="{% url 'devices:detail' s.device_id %}">{{ s.device.serial }}</a>{% endif %}
+          </span>
+          <a href="{% url 'devices:discover_detail' s.pk %}">Ver</a>
+        </li>
+        {% empty %}
+        <li class="list-group-item text-muted">Ninguna sesión aún</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </div>
+</div>
+{% endblock %}

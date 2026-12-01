@@ -6,6 +6,11 @@ app_name = 'devices'
 
 urlpatterns = [
     path('', views.device_list, name='list'),
+    path('discover/', views.discover, name='discover'),
+    path('discover/<int:pk>/', views.discover_detail,
+         name='discover_detail'),
+    path('api/discovery/<int:pk>/step/<int:step>/',
+         views.discovery_step, name='discovery_step'),
     path('<int:pk>/', views.device_detail, name='detail'),
     path('api/devices/scan/', views.scan, name='scan'),
     path('api/devices/scan-status/', views.scan_status, name='scan_status'),
